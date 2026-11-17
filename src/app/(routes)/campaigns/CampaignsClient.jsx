@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import CampaignsLeadTable from "./CampaignsLeadTable";
 import CampaignsAssignDialog from "./CampaignsAssignDialog";
+import CampaignsStatHeader from "./CampaignsStatHeader";
 
 const CHANNEL_LABEL = {
   instant_form: "Instant Form",
@@ -77,9 +78,6 @@ function daysAgoIso(days) {
 function todayIso() {
   return daysAgoIso(0);
 }
-
-const DATE_INPUT_CLASS =
-  "h-10 rounded-lg border border-border bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export default function CampaignsClient() {
   const { showErrorToast, showSuccessToast } = useToast();
@@ -277,11 +275,6 @@ export default function CampaignsClient() {
     setShowLeadsAtLevel(false);
   }, [mode, path, searchDebounced, dateFrom, dateTo, proofOutcome]);
 
-  const clearDates = () => {
-    setDateFrom("");
-    setDateTo("");
-  };
-
   const setPresetDays = (days) => {
     setDateFrom(daysAgoIso(days - 1));
     setDateTo(todayIso());
@@ -421,42 +414,14 @@ export default function CampaignsClient() {
         </p>
       </header>
 
-      {/* Date range — applies across Campaigns tabs */}
-      <div className="flex flex-wrap items-end gap-2 rounded-xl border border-border bg-card p-3">
-        <label className="space-y-1 text-xs font-medium text-muted-foreground">
-          From
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            className={DATE_INPUT_CLASS}
-            title="One date alone filters that day only"
-          />
-        </label>
-        <label className="space-y-1 text-xs font-medium text-muted-foreground">
-          To
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            className={DATE_INPUT_CLASS}
-          />
-        </label>
-        <div className="flex flex-wrap gap-1.5 pb-0.5">
-          <Button type="button" size="sm" variant="outline" onClick={() => setPresetDays(1)}>
-            Today
-          </Button>
-          <Button type="button" size="sm" variant="outline" onClick={() => setPresetDays(7)}>
-            7 days
-          </Button>
-          <Button type="button" size="sm" variant="outline" onClick={() => setPresetDays(14)}>
-            14 days
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={clearDates}>
-            All time
-          </Button>
-        </div>
-      </div>
+      <CampaignsStatHeader
+        totals={totals}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onDateFromChange={setDateFrom}
+        onDateToChange={setDateTo}
+        onPresetDays={setPresetDays}
+      />
 
       {/* Mode switch */}
       <div className="flex flex-wrap items-center gap-2">
@@ -552,22 +517,6 @@ export default function CampaignsClient() {
               </span>
             ) : null}
           </button>
-        </div>
-        <div className="ml-auto flex gap-4 text-sm text-muted-foreground">
-          <span>
-            Meta leads{" "}
-            <strong className="tabular-nums text-foreground">{totals.leads ?? 0}</strong>
-          </span>
-          <span>
-            Forms{" "}
-            <strong className="tabular-nums text-foreground">{totals.instant_form ?? 0}</strong>
-          </span>
-          <span className="hidden sm:inline">
-            WhatsApp{" "}
-            <strong className="tabular-nums text-foreground">
-              {(totals.whatsapp_ad ?? 0) + (totals.whatsapp ?? 0)}
-            </strong>
-          </span>
         </div>
       </div>
 
