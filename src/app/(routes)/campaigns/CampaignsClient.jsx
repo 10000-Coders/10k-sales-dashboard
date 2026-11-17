@@ -358,18 +358,14 @@ export default function CampaignsClient() {
         </p>
       </header>
 
-      {/* Duplicate Proof renders its own CampaignsStatHeader below, fed
-          duplicate counts instead of lead counts — not this one. */}
-      {mode !== "proof" ? (
-        <CampaignsStatHeader
-          totals={totals}
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          onPresetDays={setPresetDays}
-        />
-      ) : null}
+      <CampaignsStatHeader
+        totals={totals}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onDateFromChange={setDateFrom}
+        onDateToChange={setDateTo}
+        onPresetDays={setPresetDays}
+      />
 
       {/* Mode switch */}
       <div className="flex flex-wrap items-center gap-2">
@@ -617,13 +613,7 @@ export default function CampaignsClient() {
 
       {/* ——— Duplicate proof (Meta ingest outcomes) ——— */}
       {mode === "proof" ? (
-        <CampaignsDuplicateSection
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          onPresetDays={setPresetDays}
-        />
+        <CampaignsDuplicateSection dateFrom={dateFrom} dateTo={dateTo} />
       ) : null}
 
       <CampaignsAssignDialog

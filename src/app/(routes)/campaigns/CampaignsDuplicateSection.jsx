@@ -6,7 +6,6 @@ import useToast from "@/hooks/useToast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ChevronRight, Loader2 } from "lucide-react";
-import CampaignsStatHeader from "./CampaignsStatHeader";
 import { CHANNEL_LABEL } from "./CampaignsLeadTable";
 
 const CHANNEL_FILTERS = [
@@ -28,13 +27,7 @@ function formatWhen(value) {
   });
 }
 
-export default function CampaignsDuplicateSection({
-  dateFrom,
-  dateTo,
-  onDateFromChange,
-  onDateToChange,
-  onPresetDays,
-}) {
+export default function CampaignsDuplicateSection({ dateFrom, dateTo }) {
   const { showErrorToast, showSuccessToast } = useToast();
 
   const dateParams = useMemo(() => {
@@ -48,12 +41,6 @@ export default function CampaignsDuplicateSection({
   const [dupPath, setDupPath] = useState([]);
   const [dupTree, setDupTree] = useState({ campaigns: [] });
   const [dupTreeLoading, setDupTreeLoading] = useState(false);
-  const [dupTotals, setDupTotals] = useState({
-    leads: 0,
-    instant_form: 0,
-    whatsapp_ad: 0,
-    whatsapp: 0,
-  });
 
   const [dupEvents, setDupEvents] = useState([]);
   const [dupEventsLoading, setDupEventsLoading] = useState(false);
@@ -61,41 +48,16 @@ export default function CampaignsDuplicateSection({
   const [importFailures, setImportFailures] = useState([]);
   const [importFailuresLoading, setImportFailuresLoading] = useState(false);
 
-  // The hierarchy table respects dupChannel, but the header's per-channel
-  // breakdown must not — same lesson as CampaignsBrowseSection's totals
-  // fix: the backend computes a channel-scoped duplicate_count, so folding
-  // dupChannel into the header's numbers would make Forms/WhatsApp cards
-  // go wrong whenever a filter other than "All" is active.
   const dupTreeRequestId = useRef(0);
   const fetchDuplicateTree = useCallback(async () => {
     const requestId = ++dupTreeRequestId.current;
     setDupTreeLoading(true);
     try {
-      const hierarchyParams = { ...dateParams };
-      if (dupChannel) hierarchyParams.channel = dupChannel;
-      const [hierarchyRes, formRes, waAdRes, waRes] = await Promise.all([
-        axios.get("/meta/attribution/duplicate-tree/", { params: hierarchyParams }),
-        axios.get("/meta/attribution/duplicate-tree/", {
-          params: { ...dateParams, channel: "instant_form" },
-        }),
-        axios.get("/meta/attribution/duplicate-tree/", {
-          params: { ...dateParams, channel: "whatsapp_ad" },
-        }),
-        axios.get("/meta/attribution/duplicate-tree/", {
-          params: { ...dateParams, channel: "whatsapp" },
-        }),
-      ]);
+      const params = { ...dateParams };
+      if (dupChannel) params.channel = dupChannel;
+      const { data } = await axios.get("/meta/attribution/duplicate-tree/", { params });
       if (requestId !== dupTreeRequestId.current) return;
-      setDupTree({ campaigns: hierarchyRes.data.campaigns || [] });
-      const instantForm = formRes.data.duplicate_count ?? 0;
-      const whatsappAd = waAdRes.data.duplicate_count ?? 0;
-      const whatsapp = waRes.data.duplicate_count ?? 0;
-      setDupTotals({
-        leads: instantForm + whatsappAd + whatsapp,
-        instant_form: instantForm,
-        whatsapp_ad: whatsappAd,
-        whatsapp,
-      });
+      setDupTree({ campaigns: data.campaigns || [] });
     } catch (err) {
       if (requestId !== dupTreeRequestId.current) return;
       showErrorToast(err.response?.data?.detail || "Could not load duplicate trace.");
@@ -233,16 +195,6 @@ export default function CampaignsDuplicateSection({
 
   return (
     <section className="space-y-4">
-      <CampaignsStatHeader
-        totals={dupTotals}
-        labels={{ leads: "Duplicates", instant_form: "From Instant Form", whatsapp: "From WhatsApp" }}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-        onDateFromChange={onDateFromChange}
-        onDateToChange={onDateToChange}
-        onPresetDays={onPresetDays}
-      />
-
       {/* Channel filter */}
       <div className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5">
         {CHANNEL_FILTERS.map((f) => (
