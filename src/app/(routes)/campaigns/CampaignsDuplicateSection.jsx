@@ -205,20 +205,27 @@ export default function CampaignsDuplicateSection({
   }, [fetchImportFailures]);
 
   const handleRetry = async (eventId) => {
+    let result;
     try {
-      await axios.post(`/meta/webhook-events/${eventId}/retry/`);
+      const res = await axios.post(`/meta/webhook-events/${eventId}/retry/`);
+      result = res.data;
     } catch (err) {
       showErrorToast(err.response?.data?.detail || "Retry failed.");
       return;
     }
-    const { data } = await axios.get("/meta/ingest-proof/", {
-      params: { outcome: "fetch_failed", page_size: 100, ...dateParams },
-    });
-    const rows = data.results || [];
-    setImportFailures(rows);
-    const retried = rows.find((r) => r.raw_event_id === eventId);
-    if (retried && retried.error) {
-      showErrorToast(`Still failing: ${retried.error}`);
+    try {
+      const { data } = await axios.get("/meta/ingest-proof/", {
+        params: { outcome: "fetch_failed", page_size: 100, ...dateParams },
+      });
+      setImportFailures(data.results || []);
+    } catch (err) {
+      showErrorToast(err.response?.data?.detail || "Could not refresh import failures.");
+    }
+    // The retry response is the authoritative post-retry state (Review Focus
+    // #4) — the refetched list is only for the card's display, which the
+    // backend now keeps in sync by excluding resolved raw_events.
+    if (result.error) {
+      showErrorToast(`Still failing: ${result.error}`);
     } else {
       showSuccessToast("Import recovered.");
     }
@@ -228,6 +235,7 @@ export default function CampaignsDuplicateSection({
     <section className="space-y-4">
       <CampaignsStatHeader
         totals={dupTotals}
+        labels={{ leads: "Duplicates", instant_form: "From Instant Form", whatsapp: "From WhatsApp" }}
         dateFrom={dateFrom}
         dateTo={dateTo}
         onDateFromChange={onDateFromChange}

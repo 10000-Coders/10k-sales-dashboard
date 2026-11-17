@@ -71,10 +71,7 @@ export default function CampaignsBrowseSection({
     setPath((p) => p.slice(0, -1));
   };
 
-  const emptyMessage =
-    channel === "whatsapp_organic"
-      ? "Organic WhatsApp chats aren't linked to an ad — see the WhatsApp tab for the full organic list."
-      : "No campaigns with Meta leads yet.";
+  const emptyMessage = "No campaigns with Meta leads yet.";
 
   return (
     <section className="space-y-4">
@@ -140,6 +137,17 @@ export default function CampaignsBrowseSection({
             </Button>
           ) : null}
         </div>
+      ) : null}
+
+      {/* Organic WhatsApp has no campaign/ad attribution at all, so its leads
+          land under "Unattributed / unknown" in the tree below rather than
+          producing an empty tree — explain that every time this filter is
+          active, not only when the tree happens to be empty. */}
+      {channel === "whatsapp_organic" ? (
+        <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+          Organic WhatsApp chats aren't linked to an ad — see the WhatsApp tab for the full organic
+          list. Any shown below are grouped under "Unattributed / unknown".
+        </p>
       ) : null}
 
       {/* Hierarchy list */}
@@ -270,7 +278,7 @@ export default function CampaignsBrowseSection({
             selectedIds={selectedIds}
             onToggle={onToggle}
             onToggleAll={onToggleAll}
-            showAssignCheckbox
+            showAssignCheckbox={assignableLeads.length > 0}
             emptyText="No leads under this selection."
           />
         </div>

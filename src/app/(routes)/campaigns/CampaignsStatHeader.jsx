@@ -20,8 +20,11 @@ function StatCard({ icon: Icon, value, label }) {
   );
 }
 
+const DEFAULT_LABELS = { leads: "Meta leads", instant_form: "Forms", whatsapp: "WhatsApp" };
+
 export default function CampaignsStatHeader({
   totals,
+  labels = DEFAULT_LABELS,
   dateFrom,
   dateTo,
   onDateFromChange,
@@ -31,12 +34,12 @@ export default function CampaignsStatHeader({
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <StatCard icon={Users} value={totals.leads ?? 0} label="Meta leads" />
-        <StatCard icon={FileText} value={totals.instant_form ?? 0} label="Forms" />
+        <StatCard icon={Users} value={totals.leads ?? 0} label={labels.leads} />
+        <StatCard icon={FileText} value={totals.instant_form ?? 0} label={labels.instant_form} />
         <StatCard
           icon={MessageCircle}
           value={(totals.whatsapp_ad ?? 0) + (totals.whatsapp ?? 0)}
-          label="WhatsApp"
+          label={labels.whatsapp}
         />
       </div>
 

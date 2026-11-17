@@ -67,8 +67,11 @@ export default function CampaignsClient() {
   /** "assign" | "whatsapp" | "browse" | "proof" */
   const [mode, setMode] = useState("assign");
 
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  // Default to a 7-day window, not blank — blank means every fetch (tree,
+  // leads, proof) runs unbounded, which is exactly what "no All time option"
+  // was meant to prevent (Global Constraint).
+  const [dateFrom, setDateFrom] = useState(() => daysAgoIso(6));
+  const [dateTo, setDateTo] = useState(() => todayIso());
 
   const [tree, setTree] = useState({ campaigns: [], totals: {} });
   const [treeLoading, setTreeLoading] = useState(false);
@@ -231,6 +234,13 @@ export default function CampaignsClient() {
     setShowLeadsAtLevel(false);
     setTransferCountInput("");
   }, [mode, path, searchDebounced, dateFrom, dateTo, browseChannel]);
+
+  // A drilled-into campaign/adset node holds its .adsets/.ads array captured
+  // at drill time from the old browseTree — stale once the channel or date
+  // range changes and browseTree is refetched. Same fix as dupPath's effect.
+  useEffect(() => {
+    setPath([]);
+  }, [browseChannel, dateFrom, dateTo]);
 
   const assignableLeads = useMemo(() => leads.filter((l) => l.assignable), [leads]);
 
