@@ -16,51 +16,14 @@ import axios from "@/axios";
 import { useSalesPersons } from "@/hooks/useSalesData";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import useToast from "@/hooks/useToast";
-import { CheckSquare, Loader2, Search, Users } from "lucide-react";
+import { CheckSquare, Search, Users } from "lucide-react";
 import CampaignsLeadTable from "./CampaignsLeadTable";
 import CampaignsAssignDialog from "./CampaignsAssignDialog";
 import CampaignsStatHeader from "./CampaignsStatHeader";
 import CampaignsBrowseSection from "./CampaignsBrowseSection";
-
-const CHANNEL_LABEL = {
-  instant_form: "Instant Form",
-  whatsapp_ad: "WhatsApp Ad",
-  whatsapp: "WhatsApp",
-};
-
-const OUTCOME_LABEL = {
-  new_lead: "New lead",
-  matched_existing: "Same phone",
-  fetch_failed: "Fetch failed",
-};
-
-const OUTCOME_STYLE = {
-  new_lead: "bg-emerald-50 text-emerald-800",
-  matched_existing: "bg-amber-50 text-amber-900",
-  fetch_failed: "bg-red-50 text-red-800",
-};
-
-function formatWhen(value) {
-  if (!value) return "—";
-  const dt = new Date(value);
-  if (Number.isNaN(dt.getTime())) return "—";
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import CampaignsDuplicateSection from "./CampaignsDuplicateSection";
 
 function daysAgoIso(days) {
   const d = new Date();
@@ -109,18 +72,6 @@ export default function CampaignsClient() {
 
   const [tree, setTree] = useState({ campaigns: [], totals: {} });
   const [treeLoading, setTreeLoading] = useState(false);
-
-  const [proofOutcome, setProofOutcome] = useState(""); // "" = all
-  const [proofRows, setProofRows] = useState([]);
-  const [proofTotals, setProofTotals] = useState({
-    all: 0,
-    new_lead: 0,
-    matched_existing: 0,
-    fetch_failed: 0,
-  });
-  const [proofCount, setProofCount] = useState(0);
-  const [proofPage, setProofPage] = useState(1);
-  const [proofLoading, setProofLoading] = useState(false);
 
   /** Drill path: [] = campaigns, [camp], [camp, adset], [camp, adset, ad] */
   const [path, setPath] = useState([]);
@@ -262,41 +213,6 @@ export default function CampaignsClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canManage, mode, path, showLeadsInBrowse, leadQuery, leadsPage, searchDebounced]);
 
-  const proofRequestId = useRef(0);
-  const fetchProof = useCallback(async () => {
-    if (!canManage || mode !== "proof") return;
-    const requestId = ++proofRequestId.current;
-    setProofLoading(true);
-    try {
-      const params = {
-        page: proofPage,
-        page_size: 50,
-        ...dateParams,
-      };
-      if (proofOutcome) params.outcome = proofOutcome;
-      if (searchDebounced) params.search = searchDebounced;
-      const { data } = await axios.get("/meta/ingest-proof/", { params });
-      if (requestId !== proofRequestId.current) return;
-      setProofRows(data.results || []);
-      setProofCount(data.count || 0);
-      setProofTotals({
-        all: data.totals?.all ?? 0,
-        new_lead: data.totals?.new_lead ?? 0,
-        matched_existing: data.totals?.matched_existing ?? 0,
-        fetch_failed: data.totals?.fetch_failed ?? 0,
-      });
-    } catch (err) {
-      if (requestId !== proofRequestId.current) return;
-      showErrorToast(err.response?.data?.detail || "Could not load duplicate proof.");
-      setProofRows([]);
-      setProofCount(0);
-      setProofTotals({ all: 0, new_lead: 0, matched_existing: 0, fetch_failed: 0 });
-    } finally {
-      if (requestId === proofRequestId.current) setProofLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canManage, mode, dateParams, proofOutcome, proofPage, searchDebounced]);
-
   useEffect(() => {
     fetchTree();
   }, [fetchTree]);
@@ -310,16 +226,11 @@ export default function CampaignsClient() {
   }, [fetchLeads]);
 
   useEffect(() => {
-    fetchProof();
-  }, [fetchProof]);
-
-  useEffect(() => {
     setLeadsPage(1);
-    setProofPage(1);
     setSelectedIds(new Set());
     setShowLeadsAtLevel(false);
     setTransferCountInput("");
-  }, [mode, path, searchDebounced, dateFrom, dateTo, proofOutcome, browseChannel]);
+  }, [mode, path, searchDebounced, dateFrom, dateTo, browseChannel]);
 
   const assignableLeads = useMemo(() => leads.filter((l) => l.assignable), [leads]);
 
@@ -425,7 +336,6 @@ export default function CampaignsClient() {
   const totals = tree.totals || {};
   const queueCount = totals.queue ?? 0;
   const totalPages = Math.max(1, Math.ceil(leadsCount / 50));
-  const proofTotalPages = Math.max(1, Math.ceil(proofCount / 50));
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 md:px-6">
@@ -438,14 +348,18 @@ export default function CampaignsClient() {
         </p>
       </header>
 
-      <CampaignsStatHeader
-        totals={totals}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-        onDateFromChange={setDateFrom}
-        onDateToChange={setDateTo}
-        onPresetDays={setPresetDays}
-      />
+      {/* Duplicate Proof renders its own CampaignsStatHeader below, fed
+          duplicate counts instead of lead counts — not this one. */}
+      {mode !== "proof" ? (
+        <CampaignsStatHeader
+          totals={totals}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          onPresetDays={setPresetDays}
+        />
+      ) : null}
 
       {/* Mode switch */}
       <div className="flex flex-wrap items-center gap-2">
@@ -528,18 +442,6 @@ export default function CampaignsClient() {
             )}
           >
             Duplicate proof
-            {proofTotals.matched_existing > 0 || proofTotals.fetch_failed > 0 ? (
-              <span
-                className={cn(
-                  "ml-2 inline-flex min-w-[1.25rem] justify-center rounded-full px-1.5 text-xs tabular-nums",
-                  mode === "proof"
-                    ? "bg-primary-foreground/20 text-primary-foreground"
-                    : "bg-muted text-muted-foreground"
-                )}
-              >
-                {(proofTotals.matched_existing || 0) + (proofTotals.fetch_failed || 0)}
-              </span>
-            ) : null}
           </button>
         </div>
       </div>
@@ -703,146 +605,13 @@ export default function CampaignsClient() {
 
       {/* ——— Duplicate proof (Meta ingest outcomes) ——— */}
       {mode === "proof" ? (
-        <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-muted-foreground">
-              Every Meta webhook outcome: new CRM lead, same phone already owned, or Graph fetch
-              failed. Phone dedupe already runs in webhooks — this is the proof.
-            </p>
-            <div className="relative w-full sm:w-56">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search mobile or ad"
-                className="h-9 pl-8"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              { key: "", label: "All", count: proofTotals.all },
-              { key: "new_lead", label: "New lead", count: proofTotals.new_lead },
-              {
-                key: "matched_existing",
-                label: "Same phone",
-                count: proofTotals.matched_existing,
-              },
-              { key: "fetch_failed", label: "Fetch failed", count: proofTotals.fetch_failed },
-            ].map((chip) => (
-              <button
-                key={chip.key || "all"}
-                type="button"
-                onClick={() => setProofOutcome(chip.key)}
-                className={cn(
-                  "rounded-md border px-3 py-1.5 text-sm transition-colors",
-                  proofOutcome === chip.key
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-card text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {chip.label}
-                <span className="ml-1.5 tabular-nums opacity-80">{chip.count}</span>
-              </button>
-            ))}
-          </div>
-
-          {proofLoading ? (
-            <div className="flex items-center justify-center py-20 text-muted-foreground">
-              <Loader2 className="h-6 w-6 animate-spin" />
-            </div>
-          ) : !proofRows.length ? (
-            <p className="px-2 py-16 text-center text-sm text-muted-foreground">
-              No Meta ingest events in this range.
-            </p>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-card">
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>When</TableHead>
-                    <TableHead>Outcome</TableHead>
-                    <TableHead>Channel</TableHead>
-                    <TableHead>Mobile</TableHead>
-                    <TableHead>Owner</TableHead>
-                    <TableHead>Ad / Campaign</TableHead>
-                    <TableHead>Detail</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {proofRows.map((row) => (
-                    <TableRow key={row.id}>
-                      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                        {formatWhen(row.occurred_at)}
-                      </TableCell>
-                      <TableCell>
-                        <span
-                          className={cn(
-                            "inline-flex rounded-md px-2 py-0.5 text-xs font-medium",
-                            OUTCOME_STYLE[row.outcome] || "bg-muted text-muted-foreground"
-                          )}
-                        >
-                          {OUTCOME_LABEL[row.outcome] || row.outcome}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground">
-                        {CHANNEL_LABEL[row.channel] || row.channel}
-                      </TableCell>
-                      <TableCell className="tabular-nums text-muted-foreground">
-                        {row.mobile || "—"}
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground">
-                        {row.owner_name || "—"}
-                        {row.lead_name ? (
-                          <span className="mt-0.5 block text-xs text-muted-foreground/80">
-                            {row.lead_name}
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="max-w-[14rem] truncate text-sm text-muted-foreground">
-                        {row.meta_ad_name || row.meta_campaign_name || row.meta_ad_id || "—"}
-                      </TableCell>
-                      <TableCell className="max-w-[16rem] truncate text-xs text-muted-foreground">
-                        {row.outcome === "fetch_failed"
-                          ? row.error || "Graph fetch failed"
-                          : row.meta_leadgen_id || row.meta_wamid || "—"}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-
-          {proofCount > 50 ? (
-            <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-              <span>
-                Page {proofPage} of {proofTotalPages} ({proofCount})
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={proofPage <= 1}
-                  onClick={() => setProofPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={proofPage >= proofTotalPages}
-                  onClick={() => setProofPage((p) => p + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </section>
+        <CampaignsDuplicateSection
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          onPresetDays={setPresetDays}
+        />
       ) : null}
 
       <CampaignsAssignDialog
