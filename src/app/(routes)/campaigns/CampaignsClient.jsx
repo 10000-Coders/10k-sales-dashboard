@@ -26,17 +26,11 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import useToast from "@/hooks/useToast";
-import {
-  ArrowLeft,
-  CheckSquare,
-  ChevronRight,
-  Loader2,
-  Search,
-  Users,
-} from "lucide-react";
+import { CheckSquare, Loader2, Search, Users } from "lucide-react";
 import CampaignsLeadTable from "./CampaignsLeadTable";
 import CampaignsAssignDialog from "./CampaignsAssignDialog";
 import CampaignsStatHeader from "./CampaignsStatHeader";
+import CampaignsBrowseSection from "./CampaignsBrowseSection";
 
 const CHANNEL_LABEL = {
   instant_form: "Instant Form",
@@ -79,6 +73,16 @@ function todayIso() {
   return daysAgoIso(0);
 }
 
+/** UI filter key -> API `channel` value. "whatsapp_organic" has no 1:1 API
+ * name of its own; it maps to the plain "whatsapp" channel (as opposed to
+ * "whatsapp_any" which also includes whatsapp_ad). */
+const BROWSE_CHANNEL_API = {
+  "": "",
+  instant_form: "instant_form",
+  whatsapp_ad: "whatsapp_ad",
+  whatsapp_organic: "whatsapp",
+};
+
 export default function CampaignsClient() {
   const { showErrorToast, showSuccessToast } = useToast();
   const user = useSelector((state) => state.userAuth?.user);
@@ -120,6 +124,13 @@ export default function CampaignsClient() {
 
   /** Drill path: [] = campaigns, [camp], [camp, adset], [camp, adset, ad] */
   const [path, setPath] = useState([]);
+
+  /** "" | "instant_form" | "whatsapp_ad" | "whatsapp_organic" — Browse Campaigns only. */
+  const [browseChannel, setBrowseChannel] = useState("");
+  const [browseTree, setBrowseTree] = useState({ campaigns: [], totals: {} });
+  const [browseTreeLoading, setBrowseTreeLoading] = useState(false);
+
+  const [transferCountInput, setTransferCountInput] = useState("");
 
   const [leads, setLeads] = useState([]);
   const [leadsCount, setLeadsCount] = useState(0);
@@ -165,6 +176,34 @@ export default function CampaignsClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canManage, dateParams]);
 
+  // Separate from fetchTree/tree above: the backend computes `totals` from
+  // the already channel-filtered queryset, so folding `channel` into the
+  // shared fetchTree would corrupt the KPI header and the other tabs' badges
+  // (e.g. the WhatsApp tab's count going to 0 while Browse has an Instant
+  // Form filter active). This fetch is scoped to Browse Campaigns only; its
+  // `totals` are never read, only its `campaigns` hierarchy.
+  const browseTreeRequestId = useRef(0);
+  const fetchBrowseTree = useCallback(async () => {
+    if (!canManage || mode !== "browse") return;
+    const requestId = ++browseTreeRequestId.current;
+    setBrowseTreeLoading(true);
+    try {
+      const params = { ...dateParams };
+      const apiChannel = BROWSE_CHANNEL_API[browseChannel] || "";
+      if (apiChannel) params.channel = apiChannel;
+      const { data } = await axios.get("/meta/attribution/tree/", { params });
+      if (requestId !== browseTreeRequestId.current) return;
+      setBrowseTree({ campaigns: data.campaigns || [], totals: data.totals || {} });
+    } catch (err) {
+      if (requestId !== browseTreeRequestId.current) return;
+      showErrorToast(err.response?.data?.detail || "Could not load campaigns.");
+      setBrowseTree({ campaigns: [], totals: {} });
+    } finally {
+      if (requestId === browseTreeRequestId.current) setBrowseTreeLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canManage, mode, dateParams, browseChannel]);
+
   const leadQuery = useMemo(() => {
     if (mode === "assign") {
       return { channel: "instant_form", queue_only: "true", ...dateParams };
@@ -176,11 +215,13 @@ export default function CampaignsClient() {
     const adset = path[1];
     const ad = path[2];
     const params = { ...dateParams };
+    const apiChannel = BROWSE_CHANNEL_API[browseChannel] || "";
+    if (apiChannel) params.channel = apiChannel;
     if (camp) params.campaign_id = camp.id;
     if (adset) params.adset_id = adset.id;
     if (ad) params.ad_id = ad.id;
     return params;
-  }, [mode, path, dateParams]);
+  }, [mode, path, dateParams, browseChannel]);
 
   /** Leads table only after opening an ad, or when manager asks to view leads at current level. */
   const [showLeadsAtLevel, setShowLeadsAtLevel] = useState(false);
@@ -261,6 +302,10 @@ export default function CampaignsClient() {
   }, [fetchTree]);
 
   useEffect(() => {
+    fetchBrowseTree();
+  }, [fetchBrowseTree]);
+
+  useEffect(() => {
     fetchLeads();
   }, [fetchLeads]);
 
@@ -273,7 +318,22 @@ export default function CampaignsClient() {
     setProofPage(1);
     setSelectedIds(new Set());
     setShowLeadsAtLevel(false);
-  }, [mode, path, searchDebounced, dateFrom, dateTo, proofOutcome]);
+    setTransferCountInput("");
+  }, [mode, path, searchDebounced, dateFrom, dateTo, proofOutcome, browseChannel]);
+
+  const assignableLeads = useMemo(() => leads.filter((l) => l.assignable), [leads]);
+
+  const transferCount = useMemo(() => {
+    const parsed = Number.parseInt(transferCountInput, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(parsed, assignableLeads.length);
+  }, [transferCountInput, assignableLeads.length]);
+
+  useEffect(() => {
+    if (!transferCountInput) return;
+    if (transferCount <= 0) return;
+    setSelectedIds(new Set(assignableLeads.slice(0, transferCount).map((l) => l.id)));
+  }, [transferCountInput, transferCount, assignableLeads]);
 
   const setPresetDays = (days) => {
     setDateFrom(daysAgoIso(days - 1));
@@ -337,7 +397,7 @@ export default function CampaignsClient() {
       setToPersonId("");
       setSmmSource("");
       setSelectedIds(new Set());
-      await Promise.all([fetchTree(), fetchLeads()]);
+      await Promise.all([fetchTree(), fetchBrowseTree(), fetchLeads()]);
     } catch (err) {
       const detail = err.response?.data?.detail;
       showErrorToast(
@@ -366,42 +426,6 @@ export default function CampaignsClient() {
   const queueCount = totals.queue ?? 0;
   const totalPages = Math.max(1, Math.ceil(leadsCount / 50));
   const proofTotalPages = Math.max(1, Math.ceil(proofCount / 50));
-
-  const camp = path[0];
-  const adset = path[1];
-  const ad = path[2];
-
-  let browseRows = [];
-  let browseLevel = "campaign";
-  if (mode === "browse") {
-    if (!camp) {
-      browseLevel = "campaign";
-      browseRows = tree.campaigns || [];
-    } else if (!adset) {
-      browseLevel = "adset";
-      browseRows = camp.adsets || [];
-    } else if (!ad) {
-      browseLevel = "ad";
-      browseRows = adset.ads || [];
-    } else {
-      browseLevel = "leads";
-    }
-  }
-
-  const drillInto = (row) => {
-    setShowLeadsAtLevel(false);
-    if (browseLevel === "campaign") {
-      setPath([{ id: row.id, name: row.name, adsets: row.adsets }]);
-    } else if (browseLevel === "adset") {
-      setPath([camp, { id: row.id, name: row.name, ads: row.ads }]);
-    } else if (browseLevel === "ad") {
-      setPath([camp, adset, { id: row.id, name: row.name }]);
-    }
-  };
-
-  const goBack = () => {
-    setPath((p) => p.slice(0, -1));
-  };
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 md:px-6">
@@ -651,181 +675,30 @@ export default function CampaignsClient() {
 
       {/* ——— Browse like Meta ——— */}
       {mode === "browse" ? (
-        <section className="space-y-4">
-          {/* Breadcrumb */}
-          <nav className="flex flex-wrap items-center gap-1 text-sm" aria-label="Campaign path">
-            <button
-              type="button"
-              className={cn(
-                "rounded px-1.5 py-0.5 font-medium",
-                path.length === 0
-                  ? "text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              onClick={() => setPath([])}
-            >
-              All campaigns
-            </button>
-            {path.map((node, i) => (
-              <span key={`${node.id}-${i}`} className="flex items-center gap-1">
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                <button
-                  type="button"
-                  className={cn(
-                    "max-w-[200px] truncate rounded px-1.5 py-0.5 font-medium",
-                    i === path.length - 1
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                  onClick={() => setPath(path.slice(0, i + 1))}
-                >
-                  {node.name}
-                </button>
-              </span>
-            ))}
-          </nav>
-
-          {path.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="ghost" size="sm" className="gap-1 -ml-2" onClick={goBack}>
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </Button>
-              {path.length < 3 ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowLeadsAtLevel(true)}
-                >
-                  View leads at this level
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* Hierarchy list */}
-          {browseLevel !== "leads" && browseLevel !== "ad" ? (
-            treeLoading ? (
-              <div className="flex justify-center py-16 text-muted-foreground">
-                <Loader2 className="h-6 w-6 animate-spin" />
-              </div>
-            ) : !browseRows.length ? (
-              <p className="py-16 text-center text-sm text-muted-foreground">
-                No campaigns with Meta leads yet.
-              </p>
-            ) : (
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <th className="px-4 py-3">
-                        {browseLevel === "campaign"
-                          ? "Campaign"
-                          : browseLevel === "adset"
-                            ? "Ad set"
-                            : "Ad"}
-                      </th>
-                      <th className="px-4 py-3 text-right tabular-nums">Leads</th>
-                      <th className="w-10 px-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {browseRows.map((row) => (
-                      <tr
-                        key={row.id || row.name}
-                        className="cursor-pointer border-b border-border/70 last:border-0 hover:bg-muted/40"
-                        onClick={() => drillInto(row)}
-                      >
-                        <td className="px-4 py-3.5 font-medium text-foreground">{row.name}</td>
-                        <td className="px-4 py-3.5 text-right tabular-nums text-muted-foreground">
-                          {row.lead_count}
-                        </td>
-                        <td className="px-2 text-muted-foreground">
-                          <ChevronRight className="h-4 w-4" />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          ) : null}
-
-          {/* At ad-set level also allow opening ads; at ad level show leads.
-              When browseLevel is "ad", show ads list that drills to leads. */}
-          {browseLevel === "ad" ? (
-            !browseRows.length ? (
-              <p className="py-12 text-center text-sm text-muted-foreground">No ads in this ad set.</p>
-            ) : (
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <th className="px-4 py-3">Ad</th>
-                      <th className="px-4 py-3 text-right">Leads</th>
-                      <th className="w-10" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {browseRows.map((row) => (
-                      <tr
-                        key={row.id || row.name}
-                        className="cursor-pointer border-b border-border/70 last:border-0 hover:bg-muted/40"
-                        onClick={() => drillInto(row)}
-                      >
-                        <td className="px-4 py-3.5 font-medium">{row.name}</td>
-                        <td className="px-4 py-3.5 text-right tabular-nums text-muted-foreground">
-                          {row.lead_count}
-                        </td>
-                        <td className="px-2 text-muted-foreground">
-                          <ChevronRight className="h-4 w-4" />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          ) : null}
-
-          {/* Leads at current drill (campaign / adset / ad) — show when path has selection */}
-          {showLeadsInBrowse ? (
-            <div className="space-y-3 pt-2">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <h2 className="text-sm font-semibold text-foreground">
-                  Leads here
-                  <span className="ml-2 font-normal text-muted-foreground">({leadsCount})</span>
-                </h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative w-full sm:w-52">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search"
-                      className="h-9 pl-8"
-                    />
-                  </div>
-                  {assignableSelected.length > 0 ? (
-                    <Button type="button" size="sm" onClick={() => setDialogOpen(true)}>
-                      Assign ({assignableSelected.length})
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              <CampaignsLeadTable
-                leads={leads}
-                loading={leadsLoading}
-                selectedIds={selectedIds}
-                onToggle={toggleId}
-                onToggleAll={toggleAllAssignable}
-                showAssignCheckbox
-                emptyText="No leads under this selection."
-              />
-            </div>
-          ) : null}
-        </section>
+        <CampaignsBrowseSection
+          tree={browseTree}
+          treeLoading={browseTreeLoading}
+          leads={leads}
+          leadsLoading={leadsLoading}
+          leadsCount={leadsCount}
+          path={path}
+          setPath={setPath}
+          channel={browseChannel}
+          setChannel={setBrowseChannel}
+          showLeadsAtLevel={showLeadsAtLevel}
+          setShowLeadsAtLevel={setShowLeadsAtLevel}
+          showLeadsInBrowse={showLeadsInBrowse}
+          search={search}
+          setSearch={setSearch}
+          selectedIds={selectedIds}
+          onToggle={toggleId}
+          onToggleAll={toggleAllAssignable}
+          assignableSelected={assignableSelected}
+          assignableLeads={assignableLeads}
+          transferCountInput={transferCountInput}
+          setTransferCountInput={setTransferCountInput}
+          onOpenAssignDialog={() => setDialogOpen(true)}
+        />
       ) : null}
 
       {/* ——— Duplicate proof (Meta ingest outcomes) ——— */}
