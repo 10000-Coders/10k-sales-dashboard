@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ChevronRight, Loader2 } from "lucide-react";
 import CampaignsStatHeader from "./CampaignsStatHeader";
+import { CHANNEL_LABEL } from "./CampaignsLeadTable";
 
 const CHANNEL_FILTERS = [
   { key: "", label: "All" },
@@ -26,12 +27,6 @@ function formatWhen(value) {
     minute: "2-digit",
   });
 }
-
-const CHANNEL_LABEL = {
-  instant_form: "Instant Form",
-  whatsapp_ad: "WhatsApp Ad",
-  whatsapp: "WhatsApp",
-};
 
 export default function CampaignsDuplicateSection({
   dateFrom,

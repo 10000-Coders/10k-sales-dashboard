@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { Loader2 } from "lucide-react";
 import { LEAD_STATUS_STYLES } from "@/constants/leadStatus";
 
-const CHANNEL_LABEL = {
+export const CHANNEL_LABEL = {
   instant_form: "Instant Form",
   whatsapp_ad: "WhatsApp Ad",
   whatsapp: "WhatsApp",

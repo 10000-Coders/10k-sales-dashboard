@@ -482,6 +482,7 @@ export default function CampaignsClient() {
             onToggle={toggleId}
             onToggleAll={toggleAllAssignable}
             showAssignCheckbox
+            showOwnerColumn={mode !== "assign"}
             emptyText="No Instant Form leads waiting. New form submissions will appear here."
           />
 
@@ -542,6 +543,7 @@ export default function CampaignsClient() {
             onToggle={toggleId}
             onToggleAll={toggleAllAssignable}
             showAssignCheckbox={false}
+            showOwnerColumn={mode !== "assign"}
             emptyText="No WhatsApp Meta leads yet. Inbound chats on mapped numbers will show here."
           />
 
