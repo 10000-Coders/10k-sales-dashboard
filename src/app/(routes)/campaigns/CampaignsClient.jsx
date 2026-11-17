@@ -349,15 +349,6 @@ export default function CampaignsClient() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 md:px-6">
-      {/* Header — one purpose */}
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Campaigns</h1>
-        <p className="max-w-xl text-sm text-muted-foreground">
-          Same structure as Meta Ads Manager: pick a date range, see which campaign / ad set / ad
-          brought how many leads, and assign Instant Forms waiting in the queue.
-        </p>
-      </header>
-
       <CampaignsStatHeader
         totals={totals}
         dateFrom={dateFrom}
