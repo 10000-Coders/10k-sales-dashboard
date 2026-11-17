@@ -12,6 +12,7 @@ import {
   Trophy,
   Presentation,
   UserCog,
+  Megaphone,
 } from "lucide-react";
 
 /** Nav + page title for /public-challenges (scholarship tests). */
@@ -33,6 +34,8 @@ export const routeObject = {
   "/reports/date-account-summary": "Account Summary",
   "/reports/date-account-detail": "Account Deposit Report",
   "/public-challenges": SCHOLARSHIP_TEST_NAV_LABEL,
+  "/campaigns": "Campaigns",
+  "/attribution": "Campaigns",
 };
 
 export const MenuItems = [
@@ -41,6 +44,7 @@ export const MenuItems = [
   { text: "Students", icon: GraduationCap },
   { text: "Payments", icon: CreditCard, adminOrManagerOnly: true, allowCounselor: true },
   { text: "Batches", icon: Layers, managerOnly: true },
+  { text: "Campaigns", icon: Megaphone, managerOrSuperAdminOnly: true },
   { text: "Account Summary", icon: BarChart3, managerOnly: true },
   { text: "Referrals", textForCounselor: "Your referral leads", icon: Share2 },
   { text: "Demo Reviews", icon: ClipboardList },

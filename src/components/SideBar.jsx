@@ -52,6 +52,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       setActiveItem("Students");
     } else if (pathname?.startsWith("/payments")) {
       setActiveItem("Payments");
+    } else if (pathname?.startsWith("/campaigns") || pathname?.startsWith("/attribution")) {
+      setActiveItem("Campaigns");
     } else if (pathname?.startsWith("/demo-students")) {
       setActiveItem("Demo Students");
     } else if (pathname?.startsWith("/demo-trainers")) {
@@ -87,6 +89,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       router.push("/demo-trainers");
     } else if (text === "Account Summary") {
       router.push("/reports/date-account-summary");
+    } else if (text === "Campaigns") {
+      router.push("/campaigns");
     } else {
       const slug = text.toLowerCase().replace(/\s+/g, "");
       router.push(`/${slug}`);
