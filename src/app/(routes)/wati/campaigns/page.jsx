@@ -7,15 +7,15 @@ import withPrivateAuth from "@/components/withPrivateAuth";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ArrowLeft, Loader2, Megaphone, RefreshCw } from "lucide-react";
 import CampaignWorkspaceFilters, {
+  MAX_SELECTED_CAMPAIGNS,
   MESSAGE_STATUS_FILTER_OPTIONS,
   WA_RESPONSE_FILTER_OPTIONS,
   TEXT_REPLY_OPTION,
 } from "@/components/wati/CampaignWorkspaceFilters";
 import CreateCampaignDrawer from "@/components/wati/CreateCampaignDrawer";
-import CampaignOverviewMetricTiles from "@/components/wati/CampaignOverviewMetricTiles";
-import CampaignReachSummary from "@/components/wati/CampaignReachSummary";
 import CampaignRecipientsTable from "@/components/wati/CampaignRecipientsTable";
 import CampaignsTable from "@/components/wati/CampaignsTable";
+import WatiMetricTiles from "@/components/wati/WatiMetricTiles";
 import RecipientDetailDrawer from "@/components/wati/RecipientDetailDrawer";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +23,7 @@ import {
   WATI_TABLE_PAGE_SIZE,
   closeRecipientDrawer,
   fetchCampaignDetail,
+  fetchCampaignMetrics,
   fetchOverview,
   fetchRecipientDrawer,
   fetchRecipients,
@@ -61,6 +62,7 @@ function WatiCampaignsPageInner() {
   const overview = useSelector((state) => state.wati.overview);
   const detail = useSelector((state) => state.wati.detail);
   const recipients = useSelector((state) => state.wati.recipients);
+  const metricsState = useSelector((state) => state.wati.metrics);
   const drawer = useSelector((state) => state.wati.drawer);
 
   const campaignFromUrl = searchParams?.get("campaign") || "all";
@@ -84,8 +86,6 @@ function WatiCampaignsPageInner() {
   // Last activity sort for the recipients table: "" (WATI order) | "-last_activity" | "last_activity".
   const [recipientOrdering, setRecipientOrdering] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  // { [campaignId]: row } — survives paging, cleared when the date range changes.
-  const [selectedCampaignRows, setSelectedCampaignRows] = useState({});
   const [audienceSelection, setAudienceSelection] = useState(ALL_SELECTION);
   const [followUpOpen, setFollowUpOpen] = useState(false);
   // Silent overview polling only after the user clicks Refresh (not on every page open).
@@ -131,10 +131,22 @@ function WatiCampaignsPageInner() {
   }, [dispatch, dateFrom, dateTo]);
 
   // Single campaign: cached detail only. Re-sync from WATI happens on Refresh.
+  // Several campaigns: the combined detail carries the tiles and per-campaign rows.
+  // Tiles describe the campaigns + period only — the list filters never refetch them.
   useEffect(() => {
     if (isAll) return;
     dispatch(fetchCampaignDetail(selectedCampaign));
   }, [dispatch, isAll, selectedCampaign]);
+
+  // Tiles for All (every campaign in the period) and for one campaign.
+  useEffect(() => {
+    if (isMulti) return;
+    dispatch(
+      fetchCampaignMetrics(
+        isAll ? { date_from: dateFrom, date_to: dateTo } : { ids: String(selectedCampaign) }
+      )
+    );
+  }, [dispatch, isAll, isMulti, selectedCampaign, dateFrom, dateTo]);
 
   useEffect(() => {
     // All view is campaign-centric; recipients load only for a single campaign.
@@ -234,6 +246,13 @@ function WatiCampaignsPageInner() {
       if (campaignId) {
         await dispatch(fetchCampaignDetail({ broadcastId: campaignId, refresh: true }));
       }
+      if (!isMulti) {
+        dispatch(
+          fetchCampaignMetrics(
+            campaignId ? { ids: campaignId } : { date_from: dateFrom, date_to: dateTo }
+          )
+        );
+      }
       await Promise.all([
         // All view: enqueue a background WATI sync for this page's campaigns.
         // Single campaign: only that campaign is recomputed (detail refresh below).
@@ -276,6 +295,7 @@ function WatiCampaignsPageInner() {
     dispatch,
     search,
     selectedCampaign,
+    isMulti,
     dateFrom,
     dateTo,
     messageStatus,
@@ -318,21 +338,18 @@ function WatiCampaignsPageInner() {
     const range = getRangeForPreset(value);
     setDateFrom(range.from);
     setDateTo(range.to);
-    setSelectedCampaignRows({});
     setRecipientsPage(1);
   }, []);
 
   const handleDateFromChange = useCallback((value) => {
     setPreset("");
     setDateFrom(value);
-    setSelectedCampaignRows({});
     setRecipientsPage(1);
   }, []);
 
   const handleDateToChange = useCallback((value) => {
     setPreset("");
     setDateTo(value);
-    setSelectedCampaignRows({});
     setRecipientsPage(1);
   }, []);
 
@@ -358,24 +375,34 @@ function WatiCampaignsPageInner() {
     return opts;
   }, [overview.data?.results, isMulti, selectedCampaignIds, detail.data]);
 
-  // Student filters only apply to a single campaign; ignore them on the All view.
-  const filtersActive =
-    !isAll &&
-    Boolean(appliedSearch || messageStatus || waResponse || replyFilter || sourceFilterParam);
-  // When filters are on, only use filter_metrics — never fall back to unfiltered `metrics`
-  // (pending clears filter_metrics; falling back would flash overall campaign totals).
-  const filteredMetrics = filtersActive
-    ? recipients.data?.filter_metrics ?? null
-    : null;
-  const overviewMetrics = filtersActive
-    ? filteredMetrics
-    : overview.data?.overview_metrics || null;
-  // Donuts are a fixed campaign summary — filters only narrow the Students & contacts table.
-  const reachMetrics = detail.data;
-  const overviewLoading = filtersActive
-    ? recipients.loading || filteredMetrics == null
-    : overview.loading && !overviewMetrics;
-  const reachLoading = detail.loading && !detail.data;
+  // One tiles row for every view. List filters only narrow the Students & contacts table.
+  // Several campaigns: the combined detail (ignore a single-campaign payload still on screen).
+  const tileMetrics = isMulti
+    ? String(detail.data?.id || "") === String(selectedCampaign)
+      ? detail.data?.metrics || null
+      : null
+    : metricsState.data?.metrics || null;
+  const tilesLoading = isMulti ? detail.loading : metricsState.loading;
+  const tilesError = isMulti ? detail.error : metricsState.error;
+  const tilesScope = isAll
+    ? "All campaigns in this period"
+    : isMulti
+      ? `${selectedCampaignIds.length} selected campaigns`
+      : "This campaign";
+  // Campaigns table under the tiles: the selection's rows, or the one open campaign.
+  const singleCampaignRows = useMemo(() => {
+    if (isAll) return [];
+    if (isMulti) {
+      return String(detail.data?.id || "") === String(selectedCampaign) ? detail.data?.rows || [] : [];
+    }
+    const id = String(selectedCampaign);
+    const fromOverview = (overview.data?.results || []).find((r) => String(r.id) === id);
+    if (fromOverview) return [fromOverview];
+    return String(detail.data?.id || "") === id ? [detail.data] : [];
+  }, [isAll, isMulti, selectedCampaign, detail.data, overview.data?.results]);
+  const filtersActive = Boolean(
+    appliedSearch || messageStatus || waResponse || replyFilter || sourceFilterParam
+  );
 
   // A new campaign/filter combination is a new audience: start again from "all matching".
   useEffect(() => {
@@ -463,11 +490,13 @@ function WatiCampaignsPageInner() {
       // Several campaigns → the backend combines them to one row (and one send) per person.
       broadcastId: isMulti ? null : String(selectedCampaign),
       broadcastIds: isMulti ? selectedCampaignIds : null,
+      // Never a wall of names in a title: two read fine, more become a count.
       campaignName: isMulti
-        ? combinedNames.length
+        ? combinedNames.length === 2
           ? combinedNames.join(" + ")
-          : `${selectedCampaignIds.length} campaigns`
+          : `${selectedCampaignIds.length} selected campaigns`
         : detail.data?.name || String(selectedCampaign),
+      campaignNames: isMulti ? combinedNames : null,
       filters: {
         search: appliedSearch,
         message_status: messageStatus,
@@ -498,6 +527,52 @@ function WatiCampaignsPageInner() {
     audienceCount,
     audienceFilterLabel,
   ]);
+
+  /** Responded leads page for the selection (or one campaign of it), keeping the Source filter. */
+  const goToResponded = useCallback(
+    ({ campaign = "", followUp = "" } = {}) => {
+      // All view: the period's campaigns (the picker cap applies on the Responded page).
+      const periodIds = (overview.data?.results || [])
+        .map((r) => String(r.id))
+        .slice(0, MAX_SELECTED_CAMPAIGNS);
+      const ids = selectedCampaignIds.length
+        ? selectedCampaignIds
+        : campaign
+          ? [campaign]
+          : periodIds;
+      if (!ids.length) return;
+      const q = new URLSearchParams({ campaign: ids.join(",") });
+      if (campaign && ids.length > 1) q.set("only", campaign);
+      if (followUp) q.set("follow_up", followUp);
+      if (sourceFilterParam) q.set("source", sourceFilterParam);
+      router.push(`/wati/campaigns/responded?${q}`);
+    },
+    [router, selectedCampaignIds, sourceFilterParam, overview.data?.results]
+  );
+
+  const recipientsRef = useRef(null);
+  const handleTileClick = useCallback(
+    (key) => {
+      if (key === "replied") return goToResponded();
+      // Other tiles narrow the Students & contacts list below.
+      if (key === "read") {
+        setMessageStatus("read");
+        setWaResponse("");
+      } else if (key === "failed") {
+        // Message status Failed = failed in every selected campaign (same as the tile).
+        setMessageStatus("failed");
+        setWaResponse("");
+      } else if (key === "not_responded") {
+        setMessageStatus("");
+        setWaResponse("not_responded");
+      }
+      setWaReply("");
+      setRecipientsPage(1);
+      recipientsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return undefined;
+    },
+    [goToResponded]
+  );
 
   const openDrawerFor = useCallback(
     (row) => {
@@ -536,18 +611,22 @@ function WatiCampaignsPageInner() {
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
                   All campaigns
-                  {detail.data?.name ? (
-                    <span className="text-muted-foreground/70">/ {detail.data.name}</span>
+                  {isMulti ? (
+                    <span className="text-muted-foreground/70">/ {selectedCampaignIds.length} selected</span>
+                  ) : detail.data?.name ? (
+                    <span className="max-w-[360px] truncate text-muted-foreground/70" title={detail.data.name}>
+                      / {detail.data.name}
+                    </span>
                   ) : null}
                 </button>
               )}
               <CardTitle className="text-2xl">WATI campaigns</CardTitle>
               <CardDescription>
                 {isAll
-                  ? "Campaign outcomes for the selected period. Click a campaign to see its recipients."
+                  ? "Results for the period. Pick campaigns to analyse them together."
                   : isMulti
-                    ? `People across ${selectedCampaignIds.length} selected campaigns, one row per person.`
-                    : "Recipients for this campaign with message status and response."}
+                    ? "Combined results of the selected campaigns."
+                    : "Results and recipients of this campaign."}
               </CardDescription>
             </div>
             <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
@@ -567,7 +646,9 @@ function WatiCampaignsPageInner() {
                 )}
                 {showSyncing ? "Syncing…" : "Refresh"}
               </Button>
-              {lastSyncedAt ? (
+              {isMulti && detail.data?.sync ? (
+                <SyncNote sync={detail.data.sync} />
+              ) : lastSyncedAt ? (
                 <span className="text-xs text-muted-foreground">
                   Last synced {formatSyncedAgo(lastSyncedAt)}
                 </span>
@@ -614,61 +695,71 @@ function WatiCampaignsPageInner() {
         }}
       />
 
+      <WatiMetricTiles
+        metrics={tileMetrics}
+        loading={tilesLoading}
+        error={tilesError}
+        scopeLabel={tilesScope}
+        onTileClick={handleTileClick}
+        listActions={!isAll}
+      />
+
       {isAll ? (
-        <>
-          {overview.error ? <p className="text-sm text-destructive">{overview.error}</p> : null}
-          <CampaignOverviewMetricTiles metrics={overviewMetrics} loading={overviewLoading} />
-          <div className="space-y-2">
-            <h2 className="text-sm font-semibold text-foreground">
-              Campaigns
-              {overview.data?.total != null ? (
-                <span className="ml-1 font-normal text-muted-foreground">({overview.data.total})</span>
-              ) : null}
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              One row per campaign. Response % is the share of delivered messages. Tick campaigns to total them.
-            </p>
-            <CampaignsTable
-              results={overview.data?.results || []}
-              loading={overview.loading}
-              error={overview.error}
-              onRowClick={(row) => handleCampaignChange(String(row.id))}
-              selected={selectedCampaignRows}
-              onSelectedChange={setSelectedCampaignRows}
-              onOpenSelected={(ids) => handleCampaignChange(ids)}
-            />
-          </div>
-        </>
+        <div className="space-y-2">
+          <h2 className="text-sm font-semibold text-foreground">
+            Campaigns
+            {overview.data?.total != null ? (
+              <span className="ml-1 font-normal text-muted-foreground">({overview.data.total})</span>
+            ) : null}
+          </h2>
+          <CampaignsTable
+            results={overview.data?.results || []}
+            loading={overview.loading}
+            error={overview.error}
+            onRowClick={(row) => handleCampaignChange(String(row.id))}
+          />
+        </div>
       ) : (
         <>
-          {detail.error || recipients.error ? (
-            <p className="text-sm text-destructive">{detail.error || recipients.error}</p>
-          ) : null}
-          <CampaignReachSummary
-            metrics={reachMetrics}
-            loading={reachLoading}
-          />
-          {isMulti ? (
-            <p className="-mt-3 text-xs text-muted-foreground">
-              Charts add up the messages of all {selectedCampaignIds.length} campaigns. The list
-              below counts people: someone in 3 of these campaigns is 3 messages but 1 person.
-            </p>
-          ) : null}
+          {recipients.error ? <p className="text-sm text-destructive">{recipients.error}</p> : null}
           <div className="space-y-2">
-            <h2 className="text-sm font-semibold text-foreground">Students &amp; contacts</h2>
-            <p className="text-xs text-muted-foreground">
-              {isMulti
-                ? "Each person once. Responded = replied to any selected campaign; Not responded = replied to none; Failed = failed in every one. Tick or untick rows to choose who gets a follow-up campaign — each person gets it once."
-                : "Recipients for this campaign with message status and response. Tick or untick rows to choose who gets a follow-up campaign."}
-            </p>
+            <h2 className="text-sm font-semibold text-foreground">
+              {isMulti ? "In these campaigns" : "Campaign"}
+            </h2>
+            <CampaignsTable
+              results={singleCampaignRows}
+              loading={detail.loading && !singleCampaignRows.length}
+              error={detail.error}
+              selectionMode={isMulti}
+              onRowClick={isMulti ? (row) => handleCampaignChange(String(row.id)) : undefined}
+              onRespondedClick={(row) => goToResponded({ campaign: String(row.id) })}
+              emptyMessage="No campaigns selected."
+            />
+          </div>
+          <div className="space-y-2" ref={recipientsRef}>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-sm font-semibold text-foreground">
+                Students &amp; contacts
+                {recipients.data ? (
+                  <span className="ml-1 font-normal text-muted-foreground">
+                    {filtersActive && tileMetrics?.people?.total != null
+                      ? `· showing ${formatWatiCount(recipientsCount)} of ${formatWatiCount(tileMetrics.people.total)} people`
+                      : `· ${formatWatiCount(recipientsCount)} people`}
+                  </span>
+                ) : null}
+              </h2>
+              <span className="text-xs text-muted-foreground">
+                Filters above narrow this list. Tick rows to choose who gets a follow-up.
+              </span>
+            </div>
             <div className="flex flex-col gap-2 rounded-lg border border-orange-200 bg-orange-50/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 text-xs text-foreground">
                 <span className="font-semibold">
                   {recipients.loading && !recipients.data ? "…" : audienceCount}
                 </span>{" "}
                 {audienceSelection.mode === "all"
-                  ? `of ${recipientsCount} matching recipient${recipientsCount === 1 ? "" : "s"} selected (all pages)`
-                  : `recipient${audienceCount === 1 ? "" : "s"} picked`}
+                  ? `of ${recipientsCount} selected (all pages)`
+                  : "picked"}
                 {audienceFilterLabel ? (
                   <span className="text-muted-foreground"> · {audienceFilterLabel}</span>
                 ) : null}
@@ -747,6 +838,26 @@ function WatiCampaignsPageInner() {
         onClose={() => dispatch(closeRecipientDrawer())}
       />
     </div>
+  );
+}
+
+function formatWatiCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString("en-IN") : "…";
+}
+
+/** "28 of 30 campaigns up to date · last sync 10:42 · 2 partial" */
+function SyncNote({ sync }) {
+  const total = Number(sync?.total) || 0;
+  const synced = Number(sync?.synced) || 0;
+  const partial = Number(sync?.partial) || 0;
+  const last = formatSyncedAgo(sync?.latest_synced_at);
+  return (
+    <span className="text-xs text-muted-foreground">
+      {synced} of {total} campaigns up to date
+      {last ? ` · last sync ${last}` : ""}
+      {partial ? <span className="text-amber-600"> · {partial} partial</span> : null}
+    </span>
   );
 }
 

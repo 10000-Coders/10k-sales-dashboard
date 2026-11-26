@@ -398,7 +398,12 @@ export default function CreateCampaignDrawer({
                 {audience ? (
                   <>
                     {recipientCount} recipient{recipientCount === 1 ? "" : "s"} from{" "}
-                    <span className="font-medium text-foreground">{audience.campaignName}</span>
+                    <span
+                      className="font-medium text-foreground"
+                      title={audience.campaignNames?.length ? audience.campaignNames.join("\n") : undefined}
+                    >
+                      {audience.campaignName}
+                    </span>
                     {audience.filterLabel ? ` (${audience.filterLabel})` : ""}
                   </>
                 ) : (

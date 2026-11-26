@@ -1,11 +1,18 @@
 "use client";
 
-import { useMemo, useRef, useState, useEffect } from "react";
-import { ChevronDown, Info, Search } from "lucide-react";
+import { useMemo } from "react";
+import { ChevronDown, Search } from "lucide-react";
+import useDropdown from "@/components/wati/useDropdown";
+import CampaignChips from "@/components/wati/CampaignChips";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { LEAD_SOURCE_FILTER_OPTIONS } from "@/constants/leadInquirySource";
+import CampaignPickerDropdown, {
+  MAX_SELECTED_CAMPAIGNS,
+} from "@/components/wati/CampaignPickerDropdown";
+
+export { MAX_SELECTED_CAMPAIGNS };
 
 export const WATI_DATE_PRESETS = [
   { value: "today", label: "Today" },
@@ -61,38 +68,12 @@ function FilterChevron({ open }) {
   );
 }
 
-/** Most campaigns that can be combined at once (backend MAX_SELECTED_CAMPAIGNS). */
-export const MAX_SELECTED_CAMPAIGNS = 10;
-
 /**
  * Shared dropdown shell: bordered h-9 trigger + rotating chevron + panel that fades/scales in.
  * Closes on outside click and Escape.
  */
 function FilterDropdown({ id, label, displayLabel, className, panelClassName, header, children }) {
-  const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState(false);
-  const rootRef = useRef(null);
-
-  useEffect(() => {
-    if (!open) {
-      setShown(false);
-      return undefined;
-    }
-    const frame = requestAnimationFrame(() => setShown(true));
-    const onDoc = (e) => {
-      if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const { open, setOpen, shown, rootRef } = useDropdown();
 
   return (
     <div className={cn("space-y-1.5", className)}>
@@ -133,7 +114,7 @@ function FilterDropdown({ id, label, displayLabel, className, panelClassName, he
   );
 }
 
-function FilterSingleSelect({ id, label, options, value, onChange, className }) {
+export function FilterSingleSelect({ id, label, options, value, onChange, className }) {
   const current = options.find((o) => o.value === (value ?? "")) || options[0];
   return (
     <FilterDropdown id={id} label={label} displayLabel={current?.label} className={className}>
@@ -161,7 +142,7 @@ function FilterSingleSelect({ id, label, options, value, onChange, className }) 
 
 const SOURCE_FILTER_OPTIONS = LEAD_SOURCE_FILTER_OPTIONS.filter((o) => o.value);
 
-function SourceMultiSelect({ selected = [], onChange, className }) {
+export function SourceMultiSelect({ selected = [], onChange, className, label = "Source" }) {
   const displayLabel = useMemo(() => {
     if (!selected.length) return "All sources";
     if (selected.length === 1) {
@@ -179,7 +160,7 @@ function SourceMultiSelect({ selected = [], onChange, className }) {
   return (
     <FilterDropdown
       id="wati-source-filter"
-      label="Source"
+      label={label}
       displayLabel={displayLabel}
       className={className}
     >
@@ -205,110 +186,6 @@ function SourceMultiSelect({ selected = [], onChange, className }) {
               </button>
             </li>
           ))}
-        </>
-      )}
-    </FilterDropdown>
-  );
-}
-
-/**
- * Campaign picker — same tick-to-toggle dropdown as Source. Nothing ticked = All campaigns;
- * one = that campaign; several = combined view. A search box narrows long campaign lists.
- */
-function CampaignMultiSelect({ options = [], selected = [], onChange, className }) {
-  const [query, setQuery] = useState("");
-  const atMax = selected.length >= MAX_SELECTED_CAMPAIGNS;
-
-  const displayLabel = useMemo(() => {
-    if (!selected.length) return ALL_CAMPAIGN_OPTION.label;
-    if (selected.length === 1) {
-      return options.find((o) => o.value === selected[0])?.label ?? selected[0];
-    }
-    return `${selected.length} campaigns selected`;
-  }, [selected, options]);
-
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((o) => String(o.label || "").toLowerCase().includes(q));
-  }, [options, query]);
-
-  const toggle = (value) => {
-    if (selected.includes(value)) {
-      onChange?.(selected.filter((v) => v !== value));
-    } else if (!atMax) {
-      onChange?.([...selected, value]);
-    }
-  };
-
-  return (
-    <FilterDropdown
-      id="wati-campaign-select"
-      label="Campaign"
-      displayLabel={displayLabel}
-      className={className}
-      panelClassName="min-w-[300px]"
-      header={
-        <div className="space-y-1 border-b border-input p-2">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search campaigns…"
-              className="h-8 pl-8 text-sm"
-              aria-label="Search campaigns"
-              autoFocus
-            />
-          </div>
-          {atMax ? (
-            <p className="px-1 text-xs text-muted-foreground">
-              Up to {MAX_SELECTED_CAMPAIGNS} campaigns can be combined.
-            </p>
-          ) : null}
-        </div>
-      }
-    >
-      {() => (
-        <>
-          <li>
-            <button
-              type="button"
-              className={cn(OPTION_CLASS, selected.length === 0 && OPTION_SELECTED_CLASS)}
-              onClick={() => onChange?.([])}
-            >
-              {ALL_CAMPAIGN_OPTION.label}
-            </button>
-          </li>
-          {visible.map((o) => {
-            const isSelected = selected.includes(o.value);
-            const disabled = !isSelected && atMax;
-            return (
-              <li key={o.value}>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  title={o.label}
-                  className={cn(
-                    OPTION_CLASS,
-                    "truncate",
-                    isSelected && OPTION_SELECTED_CLASS,
-                    disabled && "cursor-not-allowed opacity-50 hover:bg-transparent"
-                  )}
-                  onClick={() => toggle(o.value)}
-                >
-                  {o.label}
-                </button>
-              </li>
-            );
-          })}
-          {!visible.length ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">No campaigns match.</li>
-          ) : null}
         </>
       )}
     </FilterDropdown>
@@ -358,13 +235,14 @@ export default function CampaignWorkspaceFilters({
   }, [waReplyOptions, waReply]);
 
   const campaignPicker = (
-    <CampaignMultiSelect
+    <CampaignPickerDropdown
       options={campaignOptions}
       selected={selectedCampaigns}
-      onChange={onCampaignsChange}
-      className="w-full sm:w-[240px]"
+      onApply={onCampaignsChange}
+      className="w-full sm:w-[300px]"
     />
   );
+  const campaignLabel = (id) => campaignOptions.find((o) => o.value === id)?.label || id;
 
   return (
     <div className="space-y-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
@@ -480,12 +358,13 @@ export default function CampaignWorkspaceFilters({
         </div>
       )}
 
-      {isAllCampaigns ? (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Info className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          Student search, message status, WA response and source filters apply once you pick one
-          or more campaigns.
-        </p>
+      {selectedCampaigns.length > 1 ? (
+        <CampaignChips
+          campaigns={selectedCampaigns.map((id) => ({ id, label: campaignLabel(id) }))}
+          onRemove={(id) => onCampaignsChange?.(selectedCampaigns.filter((v) => v !== id))}
+          onClearAll={() => onCampaignsChange?.([])}
+          showCopyLink
+        />
       ) : null}
     </div>
   );

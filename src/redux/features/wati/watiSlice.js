@@ -77,6 +77,7 @@ export const fetchCampaignDetail = createAsyncThunk(
     const refresh = typeof arg === "object" && arg ? Boolean(arg.refresh) : false;
     try {
       if (String(broadcastId || "").includes(",")) {
+        // Tiles describe the whole selection — list filters (incl. Source) never change them.
         const params = new URLSearchParams({ ids: String(broadcastId) });
         if (refresh) params.set("refresh", "1");
         const { data } = await axios.get(`/wati/campaigns/combined/?${params}`);
@@ -89,6 +90,29 @@ export const fetchCampaignDetail = createAsyncThunk(
       return data;
     } catch (err) {
       return rejectWithValue(rejectPayload(err, "Failed to load campaign."));
+    }
+  }
+);
+
+/**
+ * People metrics for the tiles row: one campaign (`ids: "a"`) or every campaign created in the
+ * period (`ids: ""` + date_from/date_to). Several campaigns use the combined detail instead.
+ */
+export const fetchCampaignMetrics = createAsyncThunk(
+  "wati/fetchCampaignMetrics",
+  async ({ ids = "", date_from = "", date_to = "", refresh = false } = {}, { rejectWithValue }) => {
+    try {
+      const params = new URLSearchParams({ rows: "0" });
+      if (ids) params.set("ids", String(ids));
+      else {
+        if (date_from) params.set("date_from", date_from);
+        if (date_to) params.set("date_to", date_to);
+      }
+      if (refresh) params.set("refresh", "1");
+      const { data } = await axios.get(`/wati/campaigns/combined/?${params}`);
+      return data;
+    } catch (err) {
+      return rejectWithValue(rejectPayload(err, "Failed to load campaign metrics."));
     }
   }
 );
@@ -111,6 +135,11 @@ export const fetchRecipients = createAsyncThunk(
       refresh = false,
       // "-last_activity" (newest first) | "last_activity" (oldest first) | "" (WATI order)
       ordering = "",
+      // Database-backed list (Responded leads page; multi-campaign lists use it anyway).
+      db = false,
+      // One campaign inside the selection, and "none" = replied with no CRM follow-up.
+      campaign = "",
+      follow_up = "",
     } = {},
     { rejectWithValue }
   ) => {
@@ -120,6 +149,9 @@ export const fetchRecipients = createAsyncThunk(
         page_size: String(page_size),
       });
       if (broadcastId && broadcastId !== "all") params.set("broadcast_id", broadcastId);
+      if (db) params.set("db", "1");
+      if (campaign) params.set("campaign", campaign);
+      if (follow_up) params.set("follow_up", follow_up);
       if (search) params.set("search", search);
       if (message_status) params.set("message_status", message_status);
       if (sales_outcome) params.set("sales_outcome", sales_outcome);
@@ -141,6 +173,114 @@ export const fetchRecipients = createAsyncThunk(
       return data;
     } catch (err) {
       return rejectWithValue(rejectPayload(err, "Failed to load students and contacts."));
+    }
+  }
+);
+
+/** Shared query string for the Responded leads page (summary, list, export). */
+export function responsesQuery({
+  ids = [],
+  campaign = "",
+  source = "",
+  message_status = "",
+  wa_response = "",
+  reply_choice = "",
+  follow_up = "",
+  search = "",
+} = {}) {
+  const params = new URLSearchParams();
+  if (ids.length) params.set("ids", ids.join(","));
+  if (campaign) params.set("campaign", campaign);
+  if (source) params.set("source", source);
+  if (message_status) params.set("message_status", message_status);
+  if (wa_response) params.set("wa_response", wa_response);
+  if (reply_choice) params.set("reply_choice", reply_choice);
+  if (follow_up) params.set("follow_up", follow_up);
+  if (search) params.set("search", search);
+  return params;
+}
+
+/** Responded leads page cards + per-campaign table (ignores the response / reply filters). */
+export const fetchResponsesSummary = createAsyncThunk(
+  "wati/fetchResponsesSummary",
+  async ({ refresh = false, ...filters } = {}, { rejectWithValue }) => {
+    try {
+      const params = responsesQuery(filters);
+      if (refresh) params.set("refresh", "1");
+      const { data } = await axios.get(`/wati/responses/summary/?${params}`);
+      return data;
+    } catch (err) {
+      return rejectWithValue(rejectPayload(err, "Failed to load responses."));
+    }
+  }
+);
+
+/** Responded leads list (database-backed, one row per person). */
+export const fetchResponsesList = createAsyncThunk(
+  "wati/fetchResponsesList",
+  async (
+    { page = 1, page_size = 25, ordering = "-last_activity", ...filters } = {},
+    { rejectWithValue }
+  ) => {
+    try {
+      const params = responsesQuery(filters);
+      // The recipients endpoint reads the selection as broadcast_id + sales_outcome.
+      params.delete("ids");
+      params.delete("reply_choice");
+      if (filters.ids?.length) params.set("broadcast_id", filters.ids.join(","));
+      if (filters.reply_choice) params.set("sales_outcome", filters.reply_choice);
+      params.set("db", "1");
+      params.set("unique", "false");
+      params.set("page", String(page));
+      params.set("page_size", String(page_size));
+      if (ordering) params.set("ordering", ordering);
+      const { data } = await axios.get(`/wati/recipients/?${params}`);
+      return data;
+    } catch (err) {
+      return rejectWithValue(rejectPayload(err, "Failed to load responded leads."));
+    }
+  }
+);
+
+function filenameFromDisposition(header, fallback) {
+  const match = /filename="?([^";]+)"?/i.exec(header || "");
+  return match ? match[1] : fallback;
+}
+
+/** Excel of every lead matching the filters (server-built .xlsx). */
+export const exportRecipients = createAsyncThunk(
+  "wati/exportRecipients",
+  async (filters = {}, { rejectWithValue }) => {
+    try {
+      const params = responsesQuery(filters);
+      const body = Object.fromEntries(params.entries());
+      const response = await axios.post(`/wati/recipients/export/`, body, { responseType: "blob" });
+      const name = filenameFromDisposition(
+        response.headers?.["content-disposition"],
+        "wati-responded-leads.xlsx"
+      );
+      const url = window.URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      return { rows: Number(response.headers?.["x-row-count"]) || null, name };
+    } catch (err) {
+      // Error bodies arrive as a Blob because of responseType: "blob".
+      let payload = err.response?.data;
+      if (payload instanceof Blob) {
+        try {
+          payload = JSON.parse(await payload.text());
+        } catch {
+          payload = null;
+        }
+      }
+      return rejectWithValue(
+        payload && typeof payload === "object" ? payload : { detail: err.message || "Export failed." }
+      );
     }
   }
 );
@@ -276,6 +416,14 @@ const initialState = {
     error: null,
     data: null,
   },
+  // Tiles row (single campaign / All view). `data` is kept while a new request loads.
+  metrics: { loading: false, error: null, data: null, requestId: null },
+  responses: {
+    summary: { loading: false, error: null, data: null, requestId: null },
+    list: { loading: false, error: null, data: null, requestId: null },
+    exporting: false,
+    exportError: null,
+  },
   drawer: {
     open: false,
     loading: false,
@@ -359,6 +507,21 @@ const watiSlice = createSlice({
         state.detail.loading = false;
         state.detail.error = action.payload?.detail || "Failed to load campaign.";
       })
+      .addCase(fetchCampaignMetrics.pending, (state, action) => {
+        state.metrics.requestId = action.meta.requestId;
+        state.metrics.loading = true;
+        state.metrics.error = null;
+      })
+      .addCase(fetchCampaignMetrics.fulfilled, (state, action) => {
+        if (state.metrics.requestId !== action.meta.requestId) return;
+        state.metrics.loading = false;
+        state.metrics.data = action.payload;
+      })
+      .addCase(fetchCampaignMetrics.rejected, (state, action) => {
+        if (state.metrics.requestId !== action.meta.requestId) return;
+        state.metrics.loading = false;
+        state.metrics.error = action.payload?.detail || "Failed to load campaign metrics.";
+      })
       .addCase(fetchRecipients.pending, (state, action) => {
         // Newest request wins (filters changed, or a background refresh finished later).
         state.recipients.requestId = action.meta.requestId;
@@ -384,6 +547,47 @@ const watiSlice = createSlice({
         state.recipients.loading = false;
         if (isSilent(action)) return; // keep the last good table
         state.recipients.error = action.payload?.detail || "Failed to load students and contacts.";
+      })
+      .addCase(fetchResponsesSummary.pending, (state, action) => {
+        state.responses.summary.requestId = action.meta.requestId;
+        state.responses.summary.loading = true;
+        state.responses.summary.error = null;
+      })
+      .addCase(fetchResponsesSummary.fulfilled, (state, action) => {
+        if (state.responses.summary.requestId !== action.meta.requestId) return;
+        state.responses.summary.loading = false;
+        state.responses.summary.data = action.payload;
+      })
+      .addCase(fetchResponsesSummary.rejected, (state, action) => {
+        if (state.responses.summary.requestId !== action.meta.requestId) return;
+        state.responses.summary.loading = false;
+        state.responses.summary.error = action.payload?.detail || "Failed to load responses.";
+      })
+      .addCase(fetchResponsesList.pending, (state, action) => {
+        state.responses.list.requestId = action.meta.requestId;
+        state.responses.list.loading = true;
+        state.responses.list.error = null;
+      })
+      .addCase(fetchResponsesList.fulfilled, (state, action) => {
+        if (state.responses.list.requestId !== action.meta.requestId) return;
+        state.responses.list.loading = false;
+        state.responses.list.data = action.payload;
+      })
+      .addCase(fetchResponsesList.rejected, (state, action) => {
+        if (state.responses.list.requestId !== action.meta.requestId) return;
+        state.responses.list.loading = false;
+        state.responses.list.error = action.payload?.detail || "Failed to load responded leads.";
+      })
+      .addCase(exportRecipients.pending, (state) => {
+        state.responses.exporting = true;
+        state.responses.exportError = null;
+      })
+      .addCase(exportRecipients.fulfilled, (state) => {
+        state.responses.exporting = false;
+      })
+      .addCase(exportRecipients.rejected, (state, action) => {
+        state.responses.exporting = false;
+        state.responses.exportError = action.payload?.detail || "Export failed.";
       })
       .addCase(fetchRecipientDrawer.pending, (state) => {
         state.drawer.loading = true;

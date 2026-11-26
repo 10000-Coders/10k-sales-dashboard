@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
+/** Donut + clickable legend card, shared by the WATI Responded leads page. */
+
 import { Cell, Label, Pie, PieChart } from "recharts";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -8,43 +9,15 @@ import {
   ChartTooltip,
   ChartTooltipContent,
 } from "@/components/ui/chart";
-import { STUDENT_CHART_COLORS } from "@/components/ui/chart-pie";
 import { formatWatiNumber } from "@/lib/watiFormatters";
-
-/**
- * Same palette order as Students enrollment donuts. Each slice is drawn at its own count,
- * so hovering a slice shows exactly the legend number (counts are cumulative: a read
- * message was also delivered and sent).
- */
-const ENGAGEMENT_SLICES = [
-  { key: "sent", label: "Sent", color: STUDENT_CHART_COLORS[0] },
-  { key: "delivered", label: "Delivered", color: STUDENT_CHART_COLORS[1] },
-  { key: "read", label: "Read", color: STUDENT_CHART_COLORS[2] },
-  { key: "failed", label: "Failed", color: STUDENT_CHART_COLORS[4] },
-];
-
-/** Of delivered messages: Responded (button tap or typed reply) vs Not responded. */
-const RESPONSE_SLICES = [
-  { key: "responded", label: "Responded", color: STUDENT_CHART_COLORS[3] },
-  { key: "not_responded", label: "Not responded", color: STUDENT_CHART_COLORS[1] },
-];
-
-function buildResponseValues(metrics) {
-  const delivered = Math.max(0, Number(metrics?.delivered) || 0);
-  const responded = Math.max(0, Number(metrics?.replied) || 0);
-  return {
-    delivered,
-    responded,
-    not_responded: Math.max(delivered - responded, 0),
-  };
-}
+import { cn } from "@/lib/utils";
 
 function pct(part, total) {
   if (!total) return 0;
   return Math.round((Number(part) / Number(total)) * 1000) / 10;
 }
 
-function buildSeries(defs, values) {
+export function buildSeries(defs, values) {
   return defs.map((d) => ({
     ...d,
     name: d.label,
@@ -53,7 +26,7 @@ function buildSeries(defs, values) {
   }));
 }
 
-function buildChartConfig(defs) {
+export function buildChartConfig(defs) {
   const config = { value: { label: "Count" } };
   for (const d of defs) {
     config[d.key] = { label: d.label, color: d.color };
@@ -61,30 +34,51 @@ function buildChartConfig(defs) {
   return config;
 }
 
-function RightLegend({ series, total }) {
+function RightLegend({ series, total, onSliceClick, activeKey }) {
   return (
     <ul className="flex min-w-0 flex-1 flex-col justify-center gap-2.5">
-      {series.map((seg) => (
-        <li key={seg.key} className="flex items-baseline gap-2 text-sm">
-          <span
-            className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]"
-            style={{ backgroundColor: seg.color }}
-            aria-hidden
-          />
-          <span className="min-w-0 flex-1 truncate text-foreground">{seg.label}</span>
-          <span className="shrink-0 font-semibold tabular-nums text-foreground">
-            {formatWatiNumber(seg.value)}
-          </span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">
-            ({pct(seg.value, total)}%)
-          </span>
-        </li>
-      ))}
+      {series.map((seg) => {
+        const content = (
+          <>
+            <span
+              className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]"
+              style={{ backgroundColor: seg.color }}
+              aria-hidden
+            />
+            <span className="min-w-0 flex-1 truncate text-left text-foreground">{seg.label}</span>
+            <span className="shrink-0 font-semibold tabular-nums text-foreground">
+              {formatWatiNumber(seg.value)}
+            </span>
+            <span className="w-14 shrink-0 text-right tabular-nums text-muted-foreground">
+              {pct(seg.value, total)}%
+            </span>
+          </>
+        );
+        return (
+          <li key={seg.key} className="text-sm">
+            {onSliceClick ? (
+              <button
+                type="button"
+                onClick={() => onSliceClick(seg)}
+                className={cn(
+                  "flex w-full items-baseline gap-2 rounded px-1 py-0.5 hover:bg-muted/60",
+                  activeKey && activeKey === seg.key && "bg-muted font-medium",
+                  activeKey && activeKey !== seg.key && "opacity-60"
+                )}
+              >
+                {content}
+              </button>
+            ) : (
+              <div className="flex items-baseline gap-2">{content}</div>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
-function DonutCard({
+export function DonutCard({
   title,
   description,
   series,
@@ -95,6 +89,13 @@ function DonutCard({
   pctBase: pctBaseProp,
   loading,
   emptyMessage,
+  /** Click a slice or legend row: (segment) => void. */
+  onSliceClick,
+  activeKey,
+  /** Legend under the donut instead of beside it. */
+  stacked = false,
+  footer,
+  className,
 }) {
   const sliceSum = series.reduce((sum, s) => sum + s.value, 0);
   const pctBase =
@@ -107,7 +108,7 @@ function DonutCard({
   const chartData = (ringSeries || series).filter((s) => s.value > 0);
 
   return (
-    <Card>
+    <Card className={className}>
       <CardHeader className="pb-2">
         <CardTitle className="text-base">{title}</CardTitle>
         {description ? <CardDescription>{description}</CardDescription> : null}
@@ -120,7 +121,12 @@ function DonutCard({
             {emptyMessage || "No data for this campaign."}
           </p>
         ) : (
-          <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center">
+          <div
+            className={cn(
+              "flex flex-col items-stretch gap-4",
+              !stacked && "sm:flex-row sm:items-center"
+            )}
+          >
             <ChartContainer
               config={chartConfig}
               className="mx-auto aspect-square h-[180px] w-[180px] shrink-0 sm:mx-0"
@@ -144,9 +150,15 @@ function DonutCard({
                   outerRadius={82}
                   paddingAngle={1.5}
                   strokeWidth={2}
+                  onClick={onSliceClick ? (entry) => onSliceClick(entry?.payload || entry) : undefined}
+                  className={onSliceClick ? "cursor-pointer" : undefined}
                 >
                   {chartData.map((entry) => (
-                    <Cell key={entry.key} fill={entry.fill} />
+                    <Cell
+                      key={entry.key}
+                      fill={entry.fill}
+                      opacity={activeKey && activeKey !== entry.key ? 0.35 : 1}
+                    />
                   ))}
                   <Label
                     content={({ viewBox }) => {
@@ -181,62 +193,16 @@ function DonutCard({
                 </Pie>
               </PieChart>
             </ChartContainer>
-            <RightLegend series={series} total={pctBase || 1} />
+            <RightLegend
+              series={series}
+              total={pctBase || 1}
+              onSliceClick={onSliceClick}
+              activeKey={activeKey}
+            />
           </div>
         )}
+        {footer}
       </CardContent>
     </Card>
-  );
-}
-
-/** Everyone the campaign tried to message (falls back to sent + failed). */
-function recipientsTotal(metrics) {
-  const recipients = Number(metrics?.recipients) || 0;
-  if (recipients > 0) return recipients;
-  return (Number(metrics?.sent) || 0) + (Number(metrics?.failed) || 0);
-}
-
-export default function CampaignReachSummary({
-  metrics,
-  loading,
-  className = "",
-}) {
-  const engagementConfig = useMemo(
-    () => buildChartConfig(ENGAGEMENT_SLICES),
-    []
-  );
-  const responseConfig = useMemo(() => buildChartConfig(RESPONSE_SLICES), []);
-
-  const engagement = buildSeries(ENGAGEMENT_SLICES, metrics);
-  const engagementTotal = recipientsTotal(metrics);
-
-  const responseValues = buildResponseValues(metrics);
-  const response = buildSeries(RESPONSE_SLICES, responseValues);
-
-  return (
-    <div className={`grid gap-4 lg:grid-cols-2 ${className}`.trim()}>
-      <DonutCard
-        title="Engagement"
-        description="Message delivery funnel"
-        series={engagement}
-        chartConfig={engagementConfig}
-        centerTotal={engagementTotal}
-        centerLabel="Recipients"
-        pctBase={recipientsTotal(metrics)}
-        loading={loading}
-        emptyMessage="No engagement data for this campaign."
-      />
-      <DonutCard
-        title="Response"
-        description="Of delivered messages"
-        series={response}
-        chartConfig={responseConfig}
-        centerTotal={responseValues.delivered}
-        centerLabel="Delivered"
-        pctBase={responseValues.delivered}
-        loading={loading}
-        emptyMessage="No delivered messages yet."
-      />
-    </div>
   );
 }

@@ -340,10 +340,29 @@ function CompactRecipientRow({
       ) : null}
       {showCampaign ? (
         <TableCell
-          className="max-w-[160px] truncate font-medium"
-          title={n > 1 ? `In ${n} of the selected campaigns` : row.campaign_name || undefined}
+          className="max-w-[220px]"
+          title={
+            Array.isArray(row.campaign_names) && row.campaign_names.length
+              ? row.campaign_names.join(", ")
+              : n > 1
+                ? `In ${n} of the selected campaigns`
+                : row.campaign_name || undefined
+          }
         >
-          {n > 1 ? `${n} campaigns` : row.campaign_name || row.broadcast_id || "—"}
+          {row.primary_campaign_name ? (
+            <>
+              <p className="truncate font-medium">{row.primary_campaign_name}</p>
+              {n > 1 ? (
+                <p className="truncate text-[11px] text-muted-foreground">
+                  +{n - 1} more campaign{n - 1 === 1 ? "" : "s"}
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <span className="block truncate font-medium">
+              {n > 1 ? `${n} campaigns` : row.campaign_name || row.broadcast_id || "—"}
+            </span>
+          )}
         </TableCell>
       ) : null}
       <TableCell className="max-w-[200px]">

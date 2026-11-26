@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Table,
   TableBody,
@@ -13,7 +13,6 @@ import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from "lucide-
 import WatiStatusBadge from "@/components/wati/WatiStatusBadge";
 import { formatWatiDate, formatWatiDateTime, formatWatiNumber } from "@/lib/watiFormatters";
 import { cn } from "@/lib/utils";
-import { MAX_SELECTED_CAMPAIGNS } from "@/components/wati/CampaignWorkspaceFilters";
 
 /** Columns after Created. `pct` = show "(x% of delivered)" hint. */
 const METRIC_COLUMNS = [
@@ -29,7 +28,6 @@ const SUM_KEYS = ["recipients", "sent", "delivered", "failed", "read", "replied"
 const colByKey = (key) => METRIC_COLUMNS.find((c) => c.key === key);
 const RESPONDED_COL = colByKey("replied");
 const NOT_RESPONDED_COL = colByKey("not_responded");
-const COLUMN_COUNT = 3 + METRIC_COLUMNS.length;
 const SKELETON_ROWS = 5;
 
 const num = (v) => Number(v || 0);
@@ -71,8 +69,13 @@ const SORTERS = {
   not_responded: (r) => metricOf(r, "not_responded"),
 };
 
-function MetricValue({ row, column }) {
+function MetricValue({ row, column, onRespondedClick }) {
   const value = metricOf(row, column.key);
+  if (column.warn) {
+    return (
+      <span className={cn(value > 0 && "font-semibold text-[#C2410C]")}>{formatWatiNumber(value)}</span>
+    );
+  }
   if (column.danger) {
     const total = num(row?.recipients);
     const high = total > 0 && value / total > 0.1;
@@ -80,30 +83,26 @@ function MetricValue({ row, column }) {
   }
   if (!column.pct) return formatWatiNumber(value);
   const pct = pctOfDelivered(value, num(row?.delivered));
+  const isResponded = column.key === "replied" && value > 0;
   return (
-    <span className={cn(column.key === "replied" && value > 0 && "text-emerald-600 dark:text-emerald-400")}>
-      {formatWatiNumber(value)}{" "}
+    <span className={cn(isResponded && "text-emerald-600 dark:text-emerald-400")}>
+      {isResponded && onRespondedClick ? (
+        <button
+          type="button"
+          className="font-semibold underline underline-offset-2 hover:text-emerald-700"
+          title="View responded leads"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRespondedClick(row);
+          }}
+        >
+          {formatWatiNumber(value)}
+        </button>
+      ) : (
+        formatWatiNumber(value)
+      )}{" "}
       <span className="font-normal text-muted-foreground">({pct ?? "—"})</span>
     </span>
-  );
-}
-
-function RowCheckbox({ checked, indeterminate, onChange, label }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = Boolean(indeterminate && !checked);
-  }, [indeterminate, checked]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      role="checkbox"
-      aria-label={label}
-      className="h-4 w-4 cursor-pointer accent-primary"
-      checked={checked}
-      onChange={onChange}
-      onClick={(e) => e.stopPropagation()}
-    />
   );
 }
 
@@ -162,13 +161,15 @@ export default function CampaignsTable({
   loading,
   error,
   onRowClick,
-  /** { [id]: row } — kept by the parent so selection survives reloads. */
-  selected = {},
-  onSelectedChange,
-  /** Opens the ticked campaigns together (combined contact list + follow-up). */
-  onOpenSelected,
+  /** Selected-campaigns view: footer reads "Total (N campaigns)". */
+  selectionMode = false,
+  /** Click on a campaign's Responded count → Responded leads page for that campaign. */
+  onRespondedClick,
+  emptyMessage = "No campaigns in this date range. Try widening the period.",
 }) {
   const [sort, setSort] = useState({ key: "created", dir: "desc" });
+  const columns = METRIC_COLUMNS;
+  const columnCount = 2 + columns.length;
 
   const sortedRows = useMemo(() => {
     const getter = SORTERS[sort.key] || SORTERS.created;
@@ -176,65 +177,21 @@ export default function CampaignsTable({
     return [...results].sort((a, b) => (getter(a) - getter(b)) * factor);
   }, [results, sort]);
 
-  const selectedRows = Object.values(selected);
-  const selectedCount = selectedRows.length;
-  const footerRows = selectedCount ? selectedRows : results;
-  const footer = sumCampaignRows(footerRows);
-
-  const pageIds = results.map((r) => String(r.id));
-  const pageSelectedCount = pageIds.filter((id) => selected[id]).length;
-  const allPageSelected = pageIds.length > 0 && pageSelectedCount === pageIds.length;
+  const footer = sumCampaignRows(results);
 
   const handleSort = (key) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "desc" }));
 
-  const toggleRow = (row) => {
-    const id = String(row.id);
-    const next = { ...selected };
-    if (next[id]) delete next[id];
-    else next[id] = row;
-    onSelectedChange?.(next);
-  };
-
-  const togglePage = () => {
-    const next = { ...selected };
-    if (allPageSelected) pageIds.forEach((id) => delete next[id]);
-    else results.forEach((r) => (next[String(r.id)] = r));
-    onSelectedChange?.(next);
-  };
-
-  const footerLabel = selectedCount ? (
-    <span className="inline-flex items-center gap-2">
-      Σ {selectedCount} selected
-      {onOpenSelected ? (
-        <button
-          type="button"
-          className="text-xs font-medium text-[#FF8000] underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
-          disabled={selectedCount > MAX_SELECTED_CAMPAIGNS}
-          title={
-            selectedCount > MAX_SELECTED_CAMPAIGNS
-              ? `Up to ${MAX_SELECTED_CAMPAIGNS} campaigns can be opened together`
-              : undefined
-          }
-          onClick={() => onOpenSelected(Object.keys(selected))}
-        >
-          Open selected ({selectedCount})
-        </button>
-      ) : null}
-      <button
-        type="button"
-        className="text-xs font-normal text-primary underline-offset-2 hover:underline"
-        onClick={() => onSelectedChange?.({})}
-      >
-        Clear
-      </button>
+  const footerLabel = selectionMode ? (
+    <span>
+      Total ({results.length} campaign{results.length === 1 ? "" : "s"})
     </span>
   ) : (
     <span>All campaigns ({results.length})</span>
   );
   const showRows = !loading && !error && results.length > 0;
   // Sticky cells must be opaque so scrolled columns never show through.
-  const stickyLeft = "sticky z-10 bg-card group-data-[state=selected]:bg-muted";
+  const stickyLeft = "sticky z-10 bg-card";
   const stickyHover =
     "group-hover:bg-[color-mix(in_srgb,hsl(var(--muted))_50%,hsl(var(--card)))]";
   const frozenEdge = "shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]";
@@ -246,19 +203,11 @@ export default function CampaignsTable({
         <Table className="min-w-[950px] text-xs" containerClassName="max-h-[70vh]">
           <TableHeader className="sticky top-0 z-20 bg-muted">
             <TableRow className="border-b hover:bg-transparent">
-              <TableHead className={cn(stickyLeft, "left-0 w-10 bg-muted")}>
-                <RowCheckbox
-                  label="Select all campaigns"
-                  checked={allPageSelected}
-                  indeterminate={pageSelectedCount > 0}
-                  onChange={togglePage}
-                />
-              </TableHead>
-              <TableHead className={cn(stickyLeft, frozenEdge, "left-10 min-w-[220px] bg-muted")}>
+              <TableHead className={cn(stickyLeft, frozenEdge, "left-0 min-w-[220px] bg-muted")}>
                 Campaign
               </TableHead>
               <SortHeader label="Created" sortKey="created" sort={sort} onSort={handleSort} />
-              {METRIC_COLUMNS.map((c) =>
+              {columns.map((c) =>
                 c.sortable ? (
                   <SortHeader
                     key={c.key}
@@ -280,7 +229,7 @@ export default function CampaignsTable({
             {loading &&
               Array.from({ length: SKELETON_ROWS }).map((_, i) => (
                 <TableRow key={`sk-${i}`} className="hover:bg-transparent">
-                  {Array.from({ length: COLUMN_COUNT }).map((__, j) => (
+                  {Array.from({ length: columnCount }).map((__, j) => (
                     <TableCell key={j}>
                       <div className="h-3 animate-pulse rounded bg-muted" />
                     </TableCell>
@@ -289,15 +238,15 @@ export default function CampaignsTable({
               ))}
             {!loading && error && (
               <TableRow>
-                <TableCell colSpan={COLUMN_COUNT} className="py-8 text-center text-destructive">
+                <TableCell colSpan={columnCount} className="py-8 text-center text-destructive">
                   {error}
                 </TableCell>
               </TableRow>
             )}
             {!loading && !error && results.length === 0 && (
               <TableRow>
-                <TableCell colSpan={COLUMN_COUNT} className="py-8 text-center text-muted-foreground">
-                  No campaigns in this date range. Try widening the period.
+                <TableCell colSpan={columnCount} className="py-8 text-center text-muted-foreground">
+                  {emptyMessage}
                 </TableCell>
               </TableRow>
             )}
@@ -308,42 +257,33 @@ export default function CampaignsTable({
                   <TableRow
                     key={id}
                     className="group cursor-pointer"
-                    data-state={selected[id] ? "selected" : undefined}
                     onClick={() => onRowClick?.(row)}
                   >
-                    <TableCell className={cn(stickyLeft, stickyHover, "left-0 w-10")}>
-                      <RowCheckbox
-                        label={`Select ${row.name || id}`}
-                        checked={Boolean(selected[id])}
-                        onChange={() => toggleRow(row)}
-                      />
-                    </TableCell>
-                    <TableCell className={cn(stickyLeft, stickyHover, frozenEdge, "left-10 max-w-[280px]")}>
+                    <TableCell className={cn(stickyLeft, stickyHover, frozenEdge, "left-0 max-w-[280px]")}>
                       <CampaignName row={row} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap">{formatWatiDate(row.created_at)}</TableCell>
-                    {METRIC_COLUMNS.map((c) => (
+                    {columns.map((c) => (
                       <TableCell key={c.key} className="whitespace-nowrap text-right tabular-nums">
-                        <MetricValue row={row} column={c} />
+                        <MetricValue row={row} column={c} onRespondedClick={onRespondedClick} />
                       </TableCell>
                     ))}
                   </TableRow>
                 );
               })}
           </TableBody>
-          {showRows || selectedCount ? (
+          {showRows ? (
             <tfoot className="sticky bottom-0 z-20 border-t bg-muted font-medium">
               <tr>
-                {/* Mirrors the body: checkbox + campaign are sticky, Created scrolls. */}
-                <td className="sticky left-0 z-10 w-10 bg-muted" />
-                <td className={cn("sticky left-10 z-10 bg-muted px-4 py-2 align-top", frozenEdge)}>
+                {/* Mirrors the body: campaign is sticky, Created scrolls. */}
+                <td className={cn("sticky left-0 z-10 bg-muted px-4 py-2 align-top", frozenEdge)}>
                   <div className="whitespace-nowrap">{footerLabel}</div>
                   <p className="mt-0.5 whitespace-nowrap text-[11px] font-normal text-muted-foreground">
                     Sum of campaigns (may double-count contacts)
                   </p>
                 </td>
                 <td className="bg-muted" />
-                {METRIC_COLUMNS.map((c) => (
+                {columns.map((c) => (
                   <td key={c.key} className="whitespace-nowrap px-4 py-2 text-right align-top tabular-nums">
                     <MetricValue row={footer} column={c} />
                   </td>
@@ -362,9 +302,7 @@ export default function CampaignsTable({
           ))}
         {!loading && error ? <p className="py-6 text-center text-sm text-destructive">{error}</p> : null}
         {!loading && !error && results.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            No campaigns in this date range. Try widening the period.
-          </p>
+          <p className="py-6 text-center text-sm text-muted-foreground">{emptyMessage}</p>
         ) : null}
         {showRows &&
           sortedRows.map((row) => {
@@ -376,18 +314,10 @@ export default function CampaignsTable({
                 tabIndex={0}
                 onClick={() => onRowClick?.(row)}
                 onKeyDown={(e) => e.key === "Enter" && onRowClick?.(row)}
-                className={cn(
-                  "space-y-1.5 rounded-lg border border-border/60 bg-card p-3 text-xs",
-                  selected[id] && "border-primary/60 bg-muted"
-                )}
+                className="space-y-1.5 rounded-lg border border-border/60 bg-card p-3 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <RowCheckbox
-                      label={`Select ${row.name || id}`}
-                      checked={Boolean(selected[id])}
-                      onChange={() => toggleRow(row)}
-                    />
                     <CampaignName row={row} />
                   </div>
                   <span className="shrink-0 text-muted-foreground">{formatWatiDate(row.created_at)}</span>
@@ -398,13 +328,13 @@ export default function CampaignsTable({
                   Read {formatWatiNumber(row.read)}
                 </p>
                 <p className="tabular-nums">
-                  Responded <MetricValue row={row} column={RESPONDED_COL} /> · Not responded{" "}
-                  <MetricValue row={row} column={NOT_RESPONDED_COL} />
+                  Responded <MetricValue row={row} column={RESPONDED_COL} onRespondedClick={onRespondedClick} /> ·
+                  Not responded <MetricValue row={row} column={NOT_RESPONDED_COL} />
                 </p>
               </div>
             );
           })}
-        {showRows || selectedCount ? (
+        {showRows ? (
           <div className="sticky bottom-0 z-20 rounded-lg border bg-muted/95 p-3 text-xs font-medium backdrop-blur">
             {footerLabel}
             <p className="mt-1 tabular-nums">
