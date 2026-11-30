@@ -34,14 +34,15 @@ export function buildChartConfig(defs) {
   return config;
 }
 
-function RightLegend({ series, total, onSliceClick, activeKey }) {
+/** Legend beside the donut: color dot · name · count · %. Scrolls when long. */
+function SideLegend({ series, total, onSliceClick, activeKey }) {
   return (
-    <ul className="flex min-w-0 flex-1 flex-col justify-center gap-2.5">
+    <ul className="flex min-w-0 flex-1 flex-col gap-2.5">
       {series.map((seg) => {
         const content = (
           <>
             <span
-              className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]"
+              className="mt-1.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
               style={{ backgroundColor: seg.color }}
               aria-hidden
             />
@@ -49,8 +50,8 @@ function RightLegend({ series, total, onSliceClick, activeKey }) {
             <span className="shrink-0 font-semibold tabular-nums text-foreground">
               {formatWatiNumber(seg.value)}
             </span>
-            <span className="w-14 shrink-0 text-right tabular-nums text-muted-foreground">
-              {pct(seg.value, total)}%
+            <span className="w-12 shrink-0 text-right tabular-nums text-muted-foreground">
+              {Math.round(pct(seg.value, total))}%
             </span>
           </>
         );
@@ -61,7 +62,7 @@ function RightLegend({ series, total, onSliceClick, activeKey }) {
                 type="button"
                 onClick={() => onSliceClick(seg)}
                 className={cn(
-                  "flex w-full items-baseline gap-2 rounded px-1 py-0.5 hover:bg-muted/60",
+                  "flex w-full items-baseline gap-2.5 rounded px-1 py-0.5 hover:bg-muted/60",
                   activeKey && activeKey === seg.key && "bg-muted font-medium",
                   activeKey && activeKey !== seg.key && "opacity-60"
                 )}
@@ -69,7 +70,7 @@ function RightLegend({ series, total, onSliceClick, activeKey }) {
                 {content}
               </button>
             ) : (
-              <div className="flex items-baseline gap-2">{content}</div>
+              <div className="flex items-baseline gap-2.5">{content}</div>
             )}
           </li>
         );
@@ -92,11 +93,12 @@ export function DonutCard({
   /** Click a slice or legend row: (segment) => void. */
   onSliceClick,
   activeKey,
-  /** Legend under the donut instead of beside it. */
+  /** @deprecated Legend is always beside the chart (image-2 layout). */
   stacked = false,
   footer,
   className,
 }) {
+  void stacked;
   const sliceSum = series.reduce((sum, s) => sum + s.value, 0);
   const pctBase =
     Number(pctBaseProp) > 0
@@ -121,12 +123,7 @@ export function DonutCard({
             {emptyMessage || "No data for this campaign."}
           </p>
         ) : (
-          <div
-            className={cn(
-              "flex flex-col items-stretch gap-4",
-              !stacked && "sm:flex-row sm:items-center"
-            )}
-          >
+          <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:gap-6">
             <ChartContainer
               config={chartConfig}
               className="mx-auto aspect-square h-[180px] w-[180px] shrink-0 sm:mx-0"
@@ -193,7 +190,7 @@ export function DonutCard({
                 </Pie>
               </PieChart>
             </ChartContainer>
-            <RightLegend
+            <SideLegend
               series={series}
               total={pctBase || 1}
               onSliceClick={onSliceClick}

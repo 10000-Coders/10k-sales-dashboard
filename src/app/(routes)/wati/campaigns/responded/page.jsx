@@ -1,130 +1,139 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useDispatch, useSelector } from "react-redux";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Download, Loader2, X } from "lucide-react";
+import { ArrowLeft, Download, Loader2 } from "lucide-react";
 import withPrivateAuth from "@/components/withPrivateAuth";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  CampaignMultiSelect,
   FilterSingleSelect,
-  MESSAGE_STATUS_FILTER_OPTIONS,
   SourceMultiSelect,
   TEXT_REPLY_OPTION,
+  WATI_DATE_PRESETS,
 } from "@/components/wati/CampaignWorkspaceFilters";
 import { DonutCard, buildChartConfig } from "@/components/wati/DonutCard";
 import CampaignChips from "@/components/wati/CampaignChips";
 import CampaignRecipientsTable from "@/components/wati/CampaignRecipientsTable";
 import RecipientDetailDrawer from "@/components/wati/RecipientDetailDrawer";
+import { Input } from "@/components/ui/input";
 import { colorForIndex } from "@/components/ui/chart-pie";
 import { getInquirySourceLabel } from "@/constants/leadInquirySource";
 import {
   closeRecipientDrawer,
   exportRecipients,
+  fetchOverview,
   fetchRecipientDrawer,
   fetchResponsesList,
   fetchResponsesSummary,
   openRecipientDrawer,
 } from "@/redux/features/wati/watiSlice";
 import { formatWatiNumber } from "@/lib/watiFormatters";
+import { getWatiRangeForPreset } from "@/lib/dateUtils";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
-// "any" in the URL = All responses (no param = the page default, Responded).
-const RESPONSE_OPTIONS = [
-  { value: "responded", label: "Responded" },
-  { value: "not_responded", label: "Not responded" },
-  { value: "any", label: "All responses" },
-];
-const FOLLOW_UP_OPTIONS = [
-  { value: "", label: "Any follow-up" },
-  { value: "none", label: "No follow-up yet" },
-  { value: "done", label: "Followed up" },
-];
-const DELIVERY_OPTIONS = [{ value: "", label: "All delivery" }, ...MESSAGE_STATUS_FILTER_OPTIONS.slice(1)];
+const NONE_ONLY = "none";
+const PERIOD_SCOPE = "period";
 
-// Reply colours: Interested green, typed text blue, Not interested grey, others orange/palette.
+// WATI stores a campaign's created time as IST wall-clock labelled UTC, so its date filter
+// (used by the WATI tiles and the main campaigns table) runs 5h30m ahead of IST: a campaign
+// sent on 30 Oct after 18:30 IST counts under 31 Oct. Bucket campaigns the same way so this
+// page holds the same campaigns (and reply totals) as the main page.
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
+function watiDayKey(iso) {
+  if (!iso) return "";
+  // Real instant (the API may send +00:00 or +05:30) → IST wall time → WATI's day.
+  const ms = Date.parse(String(iso));
+  if (Number.isNaN(ms)) return String(iso).slice(0, 10);
+  return new Date(ms + IST_OFFSET_MS * 2).toISOString().slice(0, 10);
+}
+
+function inDateRange(createdAt, dateFrom, dateTo) {
+  const day = watiDayKey(createdAt);
+  if (!day) return true; // unknown date stays visible until metadata loads
+  if (dateFrom && day < dateFrom) return false;
+  if (dateTo && day > dateTo) return false;
+  return true;
+}
+
+// Reply colours: Interested green, typed text blue, Not interested red, others orange/palette.
 function replyColor(entry, index) {
   const label = String(entry.label || "").toLowerCase();
   if (entry.kind === "text") return "#2563EB";
-  if (label.includes("not interest")) return "#94A3B8";
+  if (label.includes("not interest")) return "#DC2626";
   if (label.includes("interest")) return "#15803D";
   if (label.includes("info") || label.includes("more")) return "#D97706";
   return colorForIndex(index + 4);
 }
 
+function sourceColor(index) {
+  const palette = ["#C2410C", "#2563EB", "#15803D", "#D97706", "#7C3AED", "#0891B2", "#DB2777", "#4F46E5"];
+  return palette[index % palette.length];
+}
+
 function useFilters() {
   const searchParams = useSearchParams();
   return useMemo(() => {
-    const get = (key) => searchParams?.get(key) || "";
-    const ids = get("campaign").split(",").filter(Boolean);
-    const response = get("wa_response") || "responded";
+    const get = (key) => searchParams?.get(key);
+    const ids = (get("campaign") || "").split(",").filter(Boolean);
+    const onlyRaw = get("only"); // null = all, "none" = none, "a,b" = subset
+    let onlyMode = "all";
+    let only = [];
+    if (onlyRaw === NONE_ONLY) onlyMode = "none";
+    else if (onlyRaw != null && onlyRaw !== "") {
+      onlyMode = "subset";
+      only = onlyRaw.split(",").filter(Boolean);
+    }
+    const preset = get("preset") || "last30";
+    const fallback = getWatiRangeForPreset(preset === "custom" ? "last30" : preset);
     return {
       ids,
-      only: get("only"),
-      source: get("source"),
-      messageStatus: get("message_status"),
-      waResponse: response,
-      replyChoice: response === "responded" ? get("reply_choice") : "",
-      followUp: get("follow_up"),
+      // "period" = every campaign in date_from..date_to (no ids in the URL); the page loads
+      // the list for the picker and the API resolves the same list server-side.
+      scope: get("scope") === PERIOD_SCOPE ? PERIOD_SCOPE : "",
+      onlyMode,
+      only,
+      source: get("source") || "",
+      replyChoice: get("reply_choice") || "",
+      preset,
+      dateFrom: get("date_from") || fallback.from,
+      dateTo: get("date_to") || fallback.to,
       page: Math.max(Number(get("page")) || 1, 1),
       ordering: get("ordering") || "-last_activity",
     };
   }, [searchParams]);
 }
 
-function apiFilters(f) {
+/** Always responded — this page is Responded leads only. */
+function apiFilters(activeIds, f) {
+  // Whole period selected: send the period, not every id (short URLs, no campaign cap).
+  const wholePeriod = f.scope === PERIOD_SCOPE && f.onlyMode === "all";
   return {
-    ids: f.ids,
-    campaign: f.only,
+    ids: wholePeriod ? [] : activeIds,
+    scope: wholePeriod ? PERIOD_SCOPE : "",
     source: f.source,
-    message_status: f.messageStatus,
-    wa_response: f.waResponse === "any" ? "" : f.waResponse,
+    wa_response: "responded",
     reply_choice: f.replyChoice,
-    follow_up: f.followUp,
+    date_from: f.dateFrom,
+    date_to: f.dateTo,
   };
-}
-
-function SourceBars({ rows = [], loading }) {
-  const max = Math.max(...rows.map((r) => r.count), 1);
-  if (loading) return <p className="py-16 text-center text-sm text-muted-foreground">Loading…</p>;
-  if (!rows.length) {
-    return <p className="py-16 text-center text-sm text-muted-foreground">No responders for these filters.</p>;
-  }
-  return (
-    <ul className="space-y-4">
-      {rows.map((r) => (
-        <li key={r.value} className="grid grid-cols-[110px_1fr_auto] items-center gap-3 text-sm">
-          <span className="truncate" title={r.source}>
-            {r.value === "unknown" ? "Unknown / not in CRM" : getInquirySourceLabel(r.source) || r.source}
-          </span>
-          <span className="h-2.5 overflow-hidden rounded-full bg-muted">
-            <span
-              className="block h-full rounded-full bg-[#C2410C]"
-              style={{ width: `${Math.max((r.count / max) * 100, 2)}%` }}
-            />
-          </span>
-          <span className="whitespace-nowrap tabular-nums">
-            <span className="font-semibold">{formatWatiNumber(r.count)}</span>{" "}
-            <span className="text-xs text-muted-foreground">{Math.round(r.pct)}%</span>
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 function PerCampaignTable({ data, loading }) {
   const buttons = data?.buttons || [];
   const rows = data?.rows || [];
-  const unique = data?.unique;
+  const total = data?.total;
   const cell = "px-4 py-3 text-right tabular-nums whitespace-nowrap";
+  const colCount = 4 + buttons.length;
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[760px] text-sm">
-        <thead className="bg-muted/60 text-xs text-muted-foreground">
+    <div className="max-h-[420px] overflow-auto">
+      <table className="w-full min-w-[640px] text-sm">
+        <thead className="sticky top-0 z-10 bg-muted/95 text-xs text-muted-foreground backdrop-blur">
           <tr>
             <th className="px-4 py-3 text-left font-medium">Campaign</th>
             <th className={cn(cell, "font-medium")}>Delivered</th>
@@ -135,13 +144,12 @@ function PerCampaignTable({ data, loading }) {
               </th>
             ))}
             <th className={cn(cell, "font-medium")}>Typed a text</th>
-            <th className={cn(cell, "font-medium")}>Not responded</th>
           </tr>
         </thead>
         <tbody>
           {loading && !rows.length ? (
             <tr>
-              <td colSpan={5 + buttons.length} className="py-8 text-center text-muted-foreground">
+              <td colSpan={colCount} className="py-8 text-center text-muted-foreground">
                 <Loader2 className="mx-auto h-5 w-5 animate-spin" />
               </td>
             </tr>
@@ -165,21 +173,19 @@ function PerCampaignTable({ data, loading }) {
                 </td>
               ))}
               <td className={cell}>{formatWatiNumber(r.typed)}</td>
-              <td className={cell}>{formatWatiNumber(r.not_responded)}</td>
             </tr>
           ))}
-          {unique && rows.length > 1 ? (
+          {total && rows.length > 1 ? (
             <tr className="border-t bg-muted/40 font-semibold">
-              <td className="px-4 py-3">Unique leads</td>
-              <td className={cell}>{formatWatiNumber(unique.delivered)}</td>
-              <td className={cell}>{formatWatiNumber(unique.responded)}</td>
+              <td className="px-4 py-3">Total</td>
+              <td className={cell}>{formatWatiNumber(total.delivered)}</td>
+              <td className={cell}>{formatWatiNumber(total.responded)}</td>
               {buttons.map((b, i) => (
                 <td key={b} className={cn(cell, i === 0 && "text-emerald-700")}>
-                  {formatWatiNumber(unique.buttons?.[b] || 0)}
+                  {formatWatiNumber(total.buttons?.[b] || 0)}
                 </td>
               ))}
-              <td className={cell}>{formatWatiNumber(unique.typed)}</td>
-              <td className={cell}>{formatWatiNumber(unique.not_responded)}</td>
+              <td className={cell}>{formatWatiNumber(total.typed)}</td>
             </tr>
           ) : null}
         </tbody>
@@ -199,21 +205,6 @@ function RespondedLeadsInner() {
   const exportError = useSelector((s) => s.wati.responses.exportError);
   const drawer = useSelector((s) => s.wati.drawer);
 
-  const filters = useMemo(() => apiFilters(f), [f]);
-  const filtersKey = JSON.stringify(filters);
-
-  useEffect(() => {
-    if (!f.ids.length) return;
-    dispatch(fetchResponsesSummary(filters));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, filtersKey]);
-
-  useEffect(() => {
-    if (!f.ids.length) return;
-    dispatch(fetchResponsesList({ ...filters, page: f.page, page_size: PAGE_SIZE, ordering: f.ordering }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, filtersKey, f.page, f.ordering]);
-
   /** Update URL params (null/"" removes). Any filter change goes back to page 1. */
   const setParams = useCallback(
     (updates, { keepPage = false } = {}) => {
@@ -223,7 +214,6 @@ function RespondedLeadsInner() {
         else q.set(key, String(value));
       });
       if (!keepPage) q.delete("page");
-      if (q.get("wa_response") && q.get("wa_response") !== "responded") q.delete("reply_choice");
       router.replace(`/wati/campaigns/responded?${q}`, { scroll: false });
     },
     [router, searchParams]
@@ -231,15 +221,175 @@ function RespondedLeadsInner() {
 
   const data = summary.data;
   const campaigns = data?.campaigns || [];
+  // Campaign-sum replies — matches the main campaigns page Replied tile.
   const respondedCount = data?.responded_vs_not?.responded ?? null;
-  const backHref = `/wati/campaigns?campaign=${encodeURIComponent(f.ids.join(","))}`;
+  const uniqueResponded = data?.unique_responded ?? data?.per_campaign?.unique?.responded ?? null;
+  const backHref =
+    f.scope === PERIOD_SCOPE
+      ? "/wati/campaigns"
+      : `/wati/campaigns?campaign=${encodeURIComponent(f.ids.join(","))}`;
+
+  // Remember name + created_at for the full URL selection (survives date / subset narrowing).
+  const campaignMetaRef = useRef({});
+  campaigns.forEach((c) => {
+    const id = String(c.id);
+    campaignMetaRef.current[id] = {
+      name: c.name || campaignMetaRef.current[id]?.name || id,
+      created_at: c.created_at || campaignMetaRef.current[id]?.created_at || null,
+    };
+  });
+  (data?.per_campaign?.rows || []).forEach((c) => {
+    const id = String(c.id);
+    campaignMetaRef.current[id] = {
+      name: c.name || campaignMetaRef.current[id]?.name || id,
+      created_at: c.created_at || campaignMetaRef.current[id]?.created_at || null,
+    };
+  });
+
+  // Period scope: load the period's campaigns (same WATI-window list as the main page)
+  // for the picker and the "No campaigns" state. Requests themselves send scope=period.
+  const periodKey = `${f.dateFrom}|${f.dateTo}`;
+  const [periodList, setPeriodList] = useState({ key: "", ids: [] });
+  const periodRequestRef = useRef(0);
+  useEffect(() => {
+    if (f.scope !== PERIOD_SCOPE || periodList.key === periodKey) return;
+    const requestId = ++periodRequestRef.current;
+    dispatch(fetchOverview({ date_from: f.dateFrom, date_to: f.dateTo, page: 1 }))
+      .unwrap()
+      .then((res) => {
+        if (requestId !== periodRequestRef.current) return; // a newer period was picked
+        const rows = res?.results || [];
+        rows.forEach((r) => {
+          const id = String(r.id);
+          campaignMetaRef.current[id] = {
+            name: r.name || campaignMetaRef.current[id]?.name || id,
+            created_at: r.created_at || campaignMetaRef.current[id]?.created_at || null,
+          };
+        });
+        setPeriodList({ key: periodKey, ids: rows.map((r) => String(r.id)).filter(Boolean) });
+      })
+      .catch(() => {
+        if (requestId === periodRequestRef.current) setPeriodList({ key: periodKey, ids: [] });
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch, f.scope, periodKey]);
+  const periodLoading = f.scope === PERIOD_SCOPE && periodList.key !== periodKey;
+  const baseIds = useMemo(
+    () => (f.scope === PERIOD_SCOPE ? (periodLoading ? [] : periodList.ids) : f.ids),
+    [f.scope, f.ids, periodLoading, periodList.ids]
+  );
+
+  const inRangeIds = useMemo(() => {
+    return baseIds.filter((id) =>
+      inDateRange(campaignMetaRef.current[id]?.created_at, f.dateFrom, f.dateTo)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseIds, f.dateFrom, f.dateTo, campaigns, data?.per_campaign?.rows]);
 
   const campaignOptions = useMemo(
-    () => [
-      { value: "", label: f.ids.length > 1 ? `All ${f.ids.length} selected campaigns` : "Selected campaign" },
-      ...(f.ids.length > 1 ? campaigns.map((c) => ({ value: c.id, label: c.name || c.id })) : []),
-    ],
-    [campaigns, f.ids.length]
+    () =>
+      inRangeIds.map((id) => ({
+        value: id,
+        label: campaignMetaRef.current[id]?.name || id,
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [inRangeIds, campaigns]
+  );
+
+  const selectedCampaigns = useMemo(() => {
+    if (f.onlyMode === "none") return [];
+    if (f.onlyMode === "subset") return f.only.filter((id) => inRangeIds.includes(id));
+    return inRangeIds;
+  }, [f.onlyMode, f.only, inRangeIds]);
+
+  const activeIds = selectedCampaigns;
+  const filters = useMemo(() => apiFilters(activeIds, f), [activeIds, f]);
+  const filtersKey = JSON.stringify(filters);
+  // With scope=period the filters carry no ids, so they don't change when the period's
+  // campaign list finishes loading — the fetches must also re-run when it becomes ready.
+  const hasCampaigns = activeIds.length > 0;
+
+  useEffect(() => {
+    if (!hasCampaigns) return;
+    dispatch(fetchResponsesSummary(filters));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch, filtersKey, hasCampaigns]);
+
+  useEffect(() => {
+    if (!hasCampaigns) return;
+    dispatch(fetchResponsesList({ ...filters, page: f.page, page_size: PAGE_SIZE, ordering: f.ordering }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch, filtersKey, hasCampaigns, f.page, f.ordering]);
+
+  // First visit with no dates in the URL → write the default period once.
+  useEffect(() => {
+    if (searchParams?.get("date_from") || searchParams?.get("date_to")) return;
+    if (!f.ids.length && f.scope !== PERIOD_SCOPE) return;
+    setParams({ preset: f.preset, date_from: f.dateFrom, date_to: f.dateTo }, { keepPage: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [f.ids.join(","), f.scope]);
+
+  const handleCampaignsChange = useCallback(
+    (values) => {
+      if (!values.length) {
+        setParams({ only: NONE_ONLY });
+        return;
+      }
+      const allSelected =
+        values.length === inRangeIds.length && inRangeIds.every((id) => values.includes(id));
+      setParams({ only: allSelected ? "" : values.join(",") });
+    },
+    [setParams, inRangeIds]
+  );
+
+  // A new period means a new campaign list: switch to the whole period (scope=period).
+  // The old `campaign` ids only covered the period the page was opened with, so filtering
+  // them by date could never add campaigns (a wider range showed "No campaigns").
+  const changePeriod = useCallback(
+    ({ preset, dateFrom, dateTo, extra = {} }) => {
+      if (!dateFrom || !dateTo) return;
+      setParams({
+        ...extra,
+        preset,
+        date_from: dateFrom,
+        date_to: dateTo,
+        scope: PERIOD_SCOPE,
+        campaign: "",
+        only: "",
+      });
+    },
+    [setParams]
+  );
+
+  const handlePresetChange = useCallback(
+    (preset) => {
+      const range = getWatiRangeForPreset(preset);
+      changePeriod({ preset, dateFrom: range.from, dateTo: range.to });
+    },
+    [changePeriod]
+  );
+
+  // Custom range keeps from <= to: moving one end past the other drags the other along.
+  const shownFrom = f.dateFrom;
+  const shownTo = f.dateTo;
+  const shownPreset = f.preset;
+  const handleDateFromChange = useCallback(
+    (value) =>
+      changePeriod({
+        preset: "custom",
+        dateFrom: value,
+        dateTo: value && shownTo && value > shownTo ? value : shownTo,
+      }),
+    [changePeriod, shownTo]
+  );
+  const handleDateToChange = useCallback(
+    (value) =>
+      changePeriod({
+        preset: "custom",
+        dateFrom: value && shownFrom && value < shownFrom ? value : shownFrom,
+        dateTo: value,
+      }),
+    [changePeriod, shownFrom]
   );
 
   const replyOptions = useMemo(
@@ -273,40 +423,30 @@ function RespondedLeadsInner() {
   const replyConfig = useMemo(() => buildChartConfig(replySeries), [replySeries]);
   const activeReplyKey = replySeries.find((s) => s.choice === f.replyChoice)?.key;
 
-  const rvn = data?.responded_vs_not;
-  const rvnSeries = useMemo(
-    () => [
-      { key: "responded", label: "Responded", color: "#15803D", value: rvn?.responded || 0 },
-      { key: "not_responded", label: "Not responded", color: "#CBD5E1", value: rvn?.not_responded || 0 },
-    ].map((d) => ({ ...d, name: d.label, fill: `var(--color-${d.key})` })),
-    [rvn]
+  // "Where responders came from" donut (same layout as reply breakdown).
+  const sourceSeries = useMemo(
+    () =>
+      (data?.by_source || []).map((r, i) => {
+        const key = `s${i}`;
+        const label =
+          r.value === "unknown"
+            ? "Unknown / not in CRM"
+            : getInquirySourceLabel(r.source) || r.source || "Unknown";
+        return {
+          key,
+          label,
+          name: label,
+          value: r.count,
+          color: sourceColor(i),
+          fill: `var(--color-${key})`,
+          sourceValue: r.value,
+        };
+      }),
+    [data?.by_source]
   );
-  const rvnConfig = useMemo(() => buildChartConfig(rvnSeries), [rvnSeries]);
-
-  const activeChips = useMemo(() => {
-    const chips = [];
-    if (f.only) {
-      const name = campaigns.find((c) => c.id === f.only)?.name || f.only;
-      chips.push({ key: "only", label: `Campaign: ${name}` });
-    }
-    if (f.source) chips.push({ key: "source", label: `Source: ${f.source.split(",").join(", ")}` });
-    if (f.messageStatus) {
-      const opt = MESSAGE_STATUS_FILTER_OPTIONS.find((o) => o.value === f.messageStatus);
-      chips.push({ key: "message_status", label: `WA delivery: ${opt?.label || f.messageStatus}` });
-    }
-    const response = RESPONSE_OPTIONS.find((o) => o.value === f.waResponse);
-    chips.push({ key: "wa_response", label: `WA response: ${response?.label || f.waResponse}`, fixed: f.waResponse === "responded" });
-    if (f.replyChoice) {
-      chips.push({
-        key: "reply_choice",
-        label: `Reply: ${f.replyChoice === TEXT_REPLY_OPTION ? "Typed a text" : f.replyChoice}`,
-      });
-    }
-    if (f.followUp) {
-      chips.push({ key: "follow_up", label: FOLLOW_UP_OPTIONS.find((o) => o.value === f.followUp)?.label });
-    }
-    return chips;
-  }, [f, campaigns]);
+  const sourceConfig = useMemo(() => buildChartConfig(sourceSeries), [sourceSeries]);
+  const activeSourceKey = sourceSeries.find((s) => s.sourceValue === f.source)?.key;
+  const sourceTotal = sourceSeries.reduce((sum, s) => sum + s.value, 0);
 
   const openDrawerFor = useCallback(
     (row) => {
@@ -326,7 +466,7 @@ function RespondedLeadsInner() {
     [dispatch]
   );
 
-  if (!f.ids.length) {
+  if (!f.ids.length && f.scope !== PERIOD_SCOPE) {
     return (
       <div className="p-8">
         <p className="text-sm text-muted-foreground">
@@ -341,40 +481,57 @@ function RespondedLeadsInner() {
   }
 
   const listCount = list.data?.count ?? 0;
-  const listTitle =
-    f.waResponse === "not_responded"
-      ? "Leads who didn't respond"
-      : f.waResponse === "any"
-        ? "All leads"
-        : "Leads who responded";
 
   return (
     <div className="flex w-full max-w-full flex-1 flex-col gap-5 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">
-            <Link href={backHref} className="text-[#C2410C] underline underline-offset-2">
-              WATI campaigns
-            </Link>{" "}
-            / Replied
-          </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight">Responded leads</h1>
+          <div className="flex items-center gap-2">
+            <Link
+              href={backHref}
+              aria-label="Back to selected campaigns"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            >
+              <ArrowLeft className="h-5 w-5" aria-hidden />
+            </Link>
+            <h1 className="text-2xl font-bold tracking-tight">Responded leads</h1>
+          </div>
           <p className="mt-1 text-sm text-muted-foreground">
             <span className="font-semibold text-foreground">
-              {respondedCount == null ? "…" : formatWatiNumber(respondedCount)} leads
+              {!activeIds.length
+                ? "0"
+                : respondedCount == null
+                  ? "…"
+                  : formatWatiNumber(respondedCount)}{" "}
+              replies
             </span>{" "}
-            replied across{" "}
+            across{" "}
             <span className="font-semibold text-foreground">
-              {f.ids.length === 1
-                ? campaigns[0]?.name || "this campaign"
-                : `${f.ids.length} selected campaigns`}
+              {activeIds.length === 1
+                ? campaignMetaRef.current[activeIds[0]]?.name || "this campaign"
+                : `${activeIds.length || 0} selected campaigns`}
             </span>
+            {uniqueResponded != null && activeIds.length ? (
+              <span>
+                {" "}
+                · {formatWatiNumber(uniqueResponded)} unique leads
+              </span>
+            ) : null}
+            {f.dateFrom && f.dateTo ? (
+              <span>
+                {" "}
+                · {f.dateFrom} → {f.dateTo}
+              </span>
+            ) : null}
           </p>
-          {f.ids.length > 1 && campaigns.length ? (
+          {activeIds.length > 1 ? (
             <CampaignChips
               className="mt-2"
               max={2}
-              campaigns={campaigns.map((c) => ({ id: c.id, label: c.name || c.id }))}
+              campaigns={activeIds.map((id) => ({
+                id,
+                label: campaignMetaRef.current[id]?.name || id,
+              }))}
             />
           ) : null}
         </div>
@@ -382,7 +539,7 @@ function RespondedLeadsInner() {
           <Button
             type="button"
             className="gap-2 bg-[#C2410C] text-white hover:bg-[#9A3412]"
-            disabled={exporting || !listCount}
+            disabled={exporting || !listCount || !activeIds.length}
             onClick={() => dispatch(exportRecipients(filters))}
           >
             {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -394,13 +551,62 @@ function RespondedLeadsInner() {
 
       <div className="space-y-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
         <div className="flex flex-wrap items-end gap-3">
-          <FilterSingleSelect
-            id="responded-campaign"
-            label="Campaign"
+          <div className="space-y-1.5">
+            <span className="block text-xs text-muted-foreground">Period</span>
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Date range preset">
+              {WATI_DATE_PRESETS.map((p) => (
+                <button
+                  key={p.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={shownPreset === p.value}
+                  onClick={() => handlePresetChange(p.value)}
+                  className={cn(
+                    "h-9 rounded-md border px-3 text-sm font-medium transition-colors",
+                    shownPreset === p.value
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-input bg-background hover:bg-muted"
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <span className="block text-xs text-muted-foreground">Custom range</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="date"
+                value={shownFrom}
+                onChange={(e) => handleDateFromChange(e.target.value)}
+                className="h-9 w-auto"
+                aria-label="Start date"
+              />
+              <span className="text-sm text-muted-foreground">to</span>
+              <Input
+                type="date"
+                value={shownTo}
+                onChange={(e) => handleDateToChange(e.target.value)}
+                className="h-9 w-auto"
+                aria-label="End date"
+              />
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <CampaignMultiSelect
             options={campaignOptions}
-            value={f.only}
-            onChange={(v) => setParams({ only: v })}
-            className="w-full sm:w-[240px]"
+            selected={selectedCampaigns}
+            onChange={handleCampaignsChange}
+            className="w-full sm:w-[280px]"
+            allLabel={
+              inRangeIds.length > 1
+                ? `All ${inRangeIds.length} campaigns in period`
+                : inRangeIds.length === 1
+                  ? "Campaign in period"
+                  : "No campaigns in period"
+            }
           />
           <SourceMultiSelect
             selected={f.source ? f.source.split(",") : []}
@@ -408,135 +614,87 @@ function RespondedLeadsInner() {
             className="w-full sm:w-[180px]"
           />
           <FilterSingleSelect
-            id="responded-delivery"
-            label="WA delivery"
-            options={DELIVERY_OPTIONS}
-            value={f.messageStatus}
-            onChange={(v) => setParams({ message_status: v })}
-            className="w-[calc(50%-6px)] sm:w-[170px]"
-          />
-          <FilterSingleSelect
-            id="responded-response"
-            label="WA response"
-            options={RESPONSE_OPTIONS}
-            value={f.waResponse}
-            onChange={(v) => setParams({ wa_response: v === "responded" ? "" : v })}
-            className="w-[calc(50%-6px)] sm:w-[170px]"
-          />
-          {f.waResponse === "responded" ? (
-            <FilterSingleSelect
-              id="responded-reply"
-              label="WA status (button / text)"
-              options={replyOptions}
-              value={f.replyChoice}
-              onChange={(v) => setParams({ reply_choice: v })}
-              className="w-full sm:w-[210px]"
-            />
-          ) : null}
-          <FilterSingleSelect
-            id="responded-follow-up"
-            label="Follow-up"
-            options={FOLLOW_UP_OPTIONS}
-            value={f.followUp}
-            onChange={(v) => setParams({ follow_up: v, ...(v ? { wa_response: "" } : {}) })}
-            className="w-full sm:w-[170px]"
+            id="responded-reply"
+            label="WA status (button / text)"
+            options={replyOptions}
+            value={f.replyChoice}
+            onChange={(v) => setParams({ reply_choice: v })}
+            className="w-full sm:w-[210px]"
           />
           <Button
             type="button"
             variant="outline"
             className="h-9 font-semibold text-[#C2410C]"
-            onClick={() =>
-              setParams({
-                only: "",
-                source: "",
-                message_status: "",
-                wa_response: "",
-                reply_choice: "",
-                follow_up: "",
-                ordering: "",
-              })
-            }
+            onClick={() => {
+              const range = getWatiRangeForPreset("last30");
+              changePeriod({
+                preset: "last30",
+                dateFrom: range.from,
+                dateTo: range.to,
+                extra: { source: "", reply_choice: "", ordering: "" },
+              });
+            }}
           >
             Reset
           </Button>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Active:</span>
-          {activeChips.map((chip) => (
-            <span
-              key={chip.key}
-              className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2.5 py-1 font-medium text-[#C2410C] dark:bg-orange-950/30"
-            >
-              {chip.label}
-              {chip.fixed ? null : (
-                <button
-                  type="button"
-                  aria-label={`Remove ${chip.label}`}
-                  className="rounded-full p-0.5 hover:bg-orange-100"
-                  onClick={() => setParams({ [chip.key]: "" })}
-                >
-                  <X className="h-3 w-3" aria-hidden />
-                </button>
-              )}
-            </span>
-          ))}
-          <span className="ml-auto text-muted-foreground">Filters apply to the list and to the Excel export</span>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          Period limits which campaigns appear. Campaign and other filters apply to the list and Excel
+          export.
+        </p>
       </div>
 
       {summary.error ? <p className="text-sm text-destructive">{summary.error}</p> : null}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      {periodLoading ? (
+        <p className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-10 text-center text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading campaigns for this period…
+        </p>
+      ) : !activeIds.length ? (
+        <p className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-10 text-center text-sm text-muted-foreground">
+          {inRangeIds.length
+            ? "Select at least one campaign to see responded leads."
+            : "No campaigns in this period. Widen the date range or pick a different period."}
+        </p>
+      ) : null}
+
+      <div className={cn("grid gap-4 lg:grid-cols-2", !activeIds.length && "pointer-events-none opacity-40")}>
         <DonutCard
           title="What they responded"
-          description="Button clicked or text typed · click a slice to show only those leads"
-          series={replySeries}
+          description="Button clicked or text typed · click a slice to filter Students & contacts"
+          series={activeIds.length ? replySeries : []}
           chartConfig={replyConfig}
-          centerTotal={respondedCount || 0}
+          centerTotal={activeIds.length ? respondedCount || 0 : 0}
           centerLabel="replied"
-          loading={summary.loading && !data}
+          pctBase={activeIds.length ? replySeries.reduce((s, r) => s + r.value, 0) : 0}
+          loading={Boolean(activeIds.length && summary.loading && !data)}
           emptyMessage="No replies for these filters."
-          stacked
           activeKey={activeReplyKey}
           onSliceClick={(seg) =>
             setParams({
-              wa_response: "",
               reply_choice: seg.choice === f.replyChoice ? "" : seg.choice,
             })
           }
         />
         <DonutCard
-          title="Responded vs not responded"
-          description={`Of ${formatWatiNumber(rvn?.delivered || 0)} leads the message reached`}
-          series={rvnSeries}
-          chartConfig={rvnConfig}
-          centerTotal={rvn?.delivered || 0}
-          centerLabel="delivered"
-          loading={summary.loading && !data}
-          emptyMessage="No delivered messages yet."
-          footer={
-            rvn?.not_responded ? (
-              <button
-                type="button"
-                className="mt-3 text-sm font-semibold text-[#C2410C] underline underline-offset-2"
-                onClick={() => setParams({ wa_response: "not_responded", follow_up: "" })}
-              >
-                See the {formatWatiNumber(rvn.not_responded)} who didn&apos;t respond →
-              </button>
-            ) : null
+          title="Where responders came from"
+          description={`Lead source mix · center total matches campaigns page (${formatWatiNumber(
+            activeIds.length ? respondedCount || 0 : 0
+          )} replies)`}
+          series={activeIds.length ? sourceSeries : []}
+          chartConfig={sourceConfig}
+          centerTotal={activeIds.length ? respondedCount || 0 : 0}
+          centerLabel="replied"
+          pctBase={activeIds.length ? sourceTotal : 0}
+          loading={Boolean(activeIds.length && summary.loading && !data)}
+          emptyMessage="No responders for these filters."
+          activeKey={activeSourceKey}
+          onSliceClick={(seg) =>
+            setParams({
+              source: seg.sourceValue === f.source ? "" : seg.sourceValue,
+            })
           }
         />
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Where responders came from</CardTitle>
-            <CardDescription>
-              Lead source of the {formatWatiNumber(respondedCount || 0)} responders
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <SourceBars rows={data?.by_source || []} loading={summary.loading && !data} />
-          </CardContent>
-        </Card>
       </div>
 
       <Card>
@@ -546,47 +704,70 @@ function RespondedLeadsInner() {
             <span className="text-sm font-normal text-muted-foreground">— how many leads clicked each button</span>
           </CardTitle>
         </CardHeader>
-        <PerCampaignTable data={data?.per_campaign} loading={summary.loading} />
-        {data?.multi_campaign_repliers ? (
-          <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-            {formatWatiNumber(data.multi_campaign_repliers)} lead
-            {data.multi_campaign_repliers === 1 ? "" : "s"} replied in more than one campaign — they
-            count once in “Unique leads”. Their latest response is used.
+        {!activeIds.length ? (
+          <p className="px-4 py-10 text-center text-sm text-muted-foreground">
+            Select at least one campaign to see per-campaign responses.
           </p>
-        ) : null}
+        ) : (
+          <>
+            <PerCampaignTable data={data?.per_campaign} loading={summary.loading} />
+            <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+              Totals match the Replied count on the campaigns page (a lead who replied in several
+              campaigns is counted in each).
+              {data?.multi_campaign_repliers
+                ? ` ${formatWatiNumber(data.multi_campaign_repliers)} lead${
+                    data.multi_campaign_repliers === 1 ? "" : "s"
+                  } replied in more than one campaign — they still appear once in Students & contacts below.`
+                : ""}
+            </p>
+          </>
+        )}
       </Card>
 
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">
-            {listTitle}{" "}
+            Students &amp; contacts{" "}
             <span className="text-sm font-normal text-muted-foreground">
-              — showing {formatWatiNumber(listCount)}
-              {f.replyChoice
+              — unique leads
+              {activeIds.length
+                ? ` · showing ${formatWatiNumber(listCount)}${
+                    uniqueResponded != null && !f.replyChoice && !f.source
+                      ? ` of ${formatWatiNumber(uniqueResponded)}`
+                      : ""
+                  }`
+                : ""}
+              {activeIds.length && f.replyChoice
                 ? ` · ${f.replyChoice === TEXT_REPLY_OPTION ? "typed a text" : f.replyChoice}`
-                : f.waResponse === "responded"
-                  ? " · all responses"
-                  : ""}
+                : ""}
             </span>
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {list.error ? <p className="mb-2 text-sm text-destructive">{list.error}</p> : null}
-          <CampaignRecipientsTable
-            results={list.data?.results || []}
-            loading={list.loading}
-            page={list.data?.page || f.page}
-            count={listCount}
-            pageSize={PAGE_SIZE}
-            onPageChange={(p) => setParams({ page: p > 1 ? p : "" }, { keepPage: true })}
-            onRowClick={openDrawerFor}
-            showSearch={false}
-            showCampaign
-            showReplyColumn={f.waResponse !== "not_responded"}
-            ordering={f.ordering}
-            onOrderingChange={(v) => setParams({ ordering: v === "-last_activity" ? "" : v })}
-            emptyMessage="No leads match these filters."
-          />
+          {!activeIds.length ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              Select at least one campaign to see responded leads.
+            </p>
+          ) : (
+            <>
+              {list.error ? <p className="mb-2 text-sm text-destructive">{list.error}</p> : null}
+              <CampaignRecipientsTable
+                results={list.data?.results || []}
+                loading={list.loading}
+                page={list.data?.page || f.page}
+                count={listCount}
+                pageSize={PAGE_SIZE}
+                onPageChange={(p) => setParams({ page: p > 1 ? p : "" }, { keepPage: true })}
+                onRowClick={openDrawerFor}
+                showSearch={false}
+                showCampaign
+                showReplyColumn
+                ordering={f.ordering}
+                onOrderingChange={(v) => setParams({ ordering: v === "-last_activity" ? "" : v })}
+                emptyMessage="No leads match these filters."
+              />
+            </>
+          )}
         </CardContent>
       </Card>
 

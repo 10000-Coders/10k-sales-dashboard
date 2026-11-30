@@ -33,37 +33,36 @@ function Tile({ value, label, sub, action, onClick, tone = "default", pending })
       type={onClick ? "button" : undefined}
       onClick={onClick}
       className={cn(
-        "flex min-h-[104px] flex-col items-start rounded-xl border px-5 py-4 text-left shadow-sm transition",
+        "flex min-h-[112px] min-w-0 flex-col justify-between rounded-xl border px-4 py-3.5 text-left shadow-sm transition",
         t.box,
         onClick &&
           "hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       )}
     >
-      <p className={cn("text-3xl font-bold tabular-nums tracking-tight", t.value)}>
-        {pending ? "…" : value}
-      </p>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {label}
-        {sub && !pending ? <span> · {sub}</span> : null}
-      </p>
+      <div className="min-w-0">
+        <p className={cn("text-2xl font-bold tabular-nums tracking-tight xl:text-[1.65rem]", t.value)}>
+          {pending ? "…" : value}
+        </p>
+        <p className="mt-1 truncate text-xs leading-snug text-muted-foreground sm:text-sm" title={sub ? `${label} · ${sub}` : label}>
+          <span className="font-medium text-foreground/80">{label}</span>
+          {sub && !pending ? <span> · {sub}</span> : null}
+        </p>
+      </div>
       {action && !pending ? (
-        <span className={cn("mt-1.5 inline-flex items-center gap-1 text-sm font-semibold", t.action)}>
-          {action}
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+        <span className={cn("mt-2 inline-flex max-w-full items-center gap-1 truncate text-xs font-semibold sm:text-sm", t.action)}>
+          <span className="truncate">{action}</span>
+          <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
         </span>
-      ) : null}
+      ) : (
+        <span className="mt-2 h-5" aria-hidden />
+      )}
     </Wrapper>
   );
 }
 
 /**
- * The one metrics row for every WATI campaigns view (All, several selected, one campaign).
- * Same 8 tiles in the same order; counts are people (one per person across the campaigns).
- *
- * metrics:      wati_audience.metrics payload ({ people, response_rate, oldest_waiting_hours })
- * loading:      a request is in flight — the last numbers stay on screen with a small spinner
- * onTileClick:  (key) => void for "replied" | "read" | "failed" | "not_responded"
- * listActions:  Read / Failed / Not responded filter the list below (off on the All view)
+ * Metrics row: actual campaign totals (Sent / Delivered / Read / Replied / Failed /
+ * Not responded) — the same numbers as the Campaigns table, not unique-people counts.
  */
 export default function WatiMetricTiles({
   metrics,
@@ -80,8 +79,9 @@ export default function WatiMetricTiles({
   const shown = metrics || lastRef.current;
   const pending = !shown;
 
-  const people = shown?.people || {};
-  const delivered = Number(people.delivered) || 0;
+  const counts = shown?.people || {};
+  const total = Number(counts.total) || 0;
+  const delivered = Number(counts.delivered) || 0;
   const click = (key, enabled = true) => (onTileClick && enabled ? () => onTileClick(key) : undefined);
   const listClick = (key, n) => click(key, listActions && Number(n) > 0);
 
@@ -91,7 +91,11 @@ export default function WatiMetricTiles({
         <h2 className="text-sm font-semibold text-foreground">{scopeLabel || "Overview"}</h2>
         <span
           className="inline-flex text-muted-foreground"
-          title="Counts are people: someone messaged by several of these campaigns counts once, with their best result (replied > read > delivered > sent > failed)."
+          title={
+            shown?.countMode === "wati_overview"
+              ? "Totals from WATI for this period (same as the WATI dashboard cards)."
+              : "Actual totals from the selected campaigns (same as the Campaigns table). A contact in several campaigns is counted in each."
+          }
         >
           <Info className="h-3.5 w-3.5" aria-hidden />
         </span>
@@ -100,58 +104,54 @@ export default function WatiMetricTiles({
         ) : null}
         {error && !loading ? <span className="text-xs text-destructive">{error}</span> : null}
       </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-        <Tile
-          pending={pending}
-          value={formatWatiNumber(people.sent)}
-          label="Sent"
-          sub={`${formatWatiNumber(people.total)} people`}
-        />
-        <Tile
-          pending={pending}
-          value={formatWatiNumber(people.delivered)}
-          label="Delivered"
-          sub={`${pctText(people.delivered, people.total)} of people`}
-        />
-        <Tile
-          pending={pending}
-          value={formatWatiNumber(people.read)}
-          label="Read"
-          sub={`${pctText(people.read, delivered)} of delivered`}
-          action={listActions && people.read ? "View list" : null}
-          onClick={listClick("read", people.read)}
-        />
-        <Tile
-          pending={pending}
-          tone="success"
-          value={formatWatiNumber(people.responded)}
-          label="Replied"
-          sub={`${pctText(people.responded, delivered)} of delivered`}
-          action={people.responded ? "View responded leads" : null}
-          onClick={click("replied", Number(people.responded) > 0)}
-        />
-        <Tile
-          pending={pending}
-          value={formatWatiNumber(people.failed)}
-          label="Failed"
-          sub="never delivered"
-          action={listActions && people.failed ? "View list" : null}
-          onClick={listClick("failed", people.failed)}
-        />
-        <Tile
-          pending={pending}
-          value={formatWatiNumber(people.not_responded)}
-          label="Not responded"
-          sub="delivered, no reply"
-          action={listActions && people.not_responded ? "View list" : null}
-          onClick={listClick("not_responded", people.not_responded)}
-        />
-        <Tile
-          pending={pending}
-          value={`${shown?.response_rate ?? 0}%`}
-          label="Response rate"
-          sub="replied ÷ delivered"
-        />
+      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+        <div className="grid min-w-[720px] grid-cols-6 gap-3">
+          <Tile
+            pending={pending}
+            value={formatWatiNumber(counts.sent)}
+            label="Sent"
+            sub={`${formatWatiNumber(total)} total`}
+          />
+          <Tile
+            pending={pending}
+            value={formatWatiNumber(counts.delivered)}
+            label="Delivered"
+            sub={`${pctText(counts.delivered, total)} of total`}
+          />
+          <Tile
+            pending={pending}
+            value={formatWatiNumber(counts.read)}
+            label="Read"
+            sub={`${pctText(counts.read, delivered)} of delivered`}
+            action={listActions && counts.read ? "View list" : null}
+            onClick={listClick("read", counts.read)}
+          />
+          <Tile
+            pending={pending}
+            tone="success"
+            value={formatWatiNumber(counts.responded)}
+            label="Replied"
+            sub={`${pctText(counts.responded, delivered)} of delivered`}
+            action={counts.responded ? "View responded leads" : null}
+            onClick={click("replied", Number(counts.responded) > 0)}
+          />
+          <Tile
+            pending={pending}
+            value={formatWatiNumber(counts.failed)}
+            label="Failed"
+            sub="never delivered"
+            action={listActions && counts.failed ? "View list" : null}
+            onClick={listClick("failed", counts.failed)}
+          />
+          <Tile
+            pending={pending}
+            value={formatWatiNumber(counts.not_responded)}
+            label="Not responded"
+            sub="delivered, no reply"
+            action={listActions && counts.not_responded ? "View list" : null}
+            onClick={listClick("not_responded", counts.not_responded)}
+          />
+        </div>
       </div>
     </section>
   );

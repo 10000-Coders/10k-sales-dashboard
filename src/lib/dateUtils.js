@@ -61,3 +61,28 @@ export function getRangeForPreset(preset) {
       return { from: formatLocalDate(today), to: formatLocalDate(today) };
   }
 }
+
+/**
+ * Date presets aligned with the WATI product UI.
+ * WATI's "Last N days" uses start = today − N (inclusive span of N+1 calendar days),
+ * not today − (N−1). Using the shorter sales-dashboard range under-counts overview
+ * cards (e.g. Replied 491 vs WATI 565 for Last 30 days).
+ */
+export function getWatiRangeForPreset(preset) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const from = new Date(today);
+
+  switch (preset) {
+    case "last7": {
+      from.setDate(from.getDate() - 7);
+      return { from: formatLocalDate(from), to: formatLocalDate(today) };
+    }
+    case "last30": {
+      from.setDate(from.getDate() - 30);
+      return { from: formatLocalDate(from), to: formatLocalDate(today) };
+    }
+    default:
+      return getRangeForPreset(preset);
+  }
+}

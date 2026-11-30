@@ -192,11 +192,109 @@ export function SourceMultiSelect({ selected = [], onChange, className, label = 
   );
 }
 
+/**
+ * Multi-select campaign filter with checkboxes.
+ * `selected` is the explicit checked id list (empty = none selected).
+ */
+export function CampaignMultiSelect({
+  options = [],
+  selected = [],
+  onChange,
+  className,
+  label = "Campaign",
+  allLabel,
+}) {
+  const allIds = useMemo(() => options.map((o) => o.value), [options]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const isAll = allIds.length > 0 && selected.length === allIds.length;
+
+  const displayLabel = useMemo(() => {
+    if (!selected.length) return "No campaigns selected";
+    if (isAll) {
+      return allLabel || (allIds.length ? `All ${allIds.length} selected campaigns` : "All campaigns");
+    }
+    if (selected.length === 1) {
+      return options.find((o) => o.value === selected[0])?.label || selected[0];
+    }
+    return `${selected.length} campaigns`;
+  }, [selected, isAll, allLabel, allIds.length, options]);
+
+  const toggleAll = () => onChange?.(isAll ? [] : [...allIds]);
+
+  const toggle = (value) => {
+    onChange?.(
+      selectedSet.has(value) ? selected.filter((v) => v !== value) : [...selected, value]
+    );
+  };
+
+  return (
+    <FilterDropdown
+      id="responded-campaign-filter"
+      label={label}
+      displayLabel={displayLabel}
+      className={className}
+      panelClassName="min-w-[280px]"
+    >
+      {() => (
+        <>
+          <li>
+            <label
+              className={cn(
+                "flex cursor-pointer items-center gap-3 px-3 py-2 text-sm transition-colors",
+                isAll ? "bg-orange-50 dark:bg-orange-950/30" : "hover:bg-muted/60"
+              )}
+            >
+              <input
+                type="checkbox"
+                className="h-4 w-4 shrink-0 cursor-pointer accent-[#C2410C]"
+                checked={isAll}
+                onChange={toggleAll}
+              />
+              <span className="font-medium">
+                {allLabel || (allIds.length ? `All ${allIds.length} selected campaigns` : "All campaigns")}
+              </span>
+            </label>
+          </li>
+          {options.map((o) => {
+            const checked = selectedSet.has(o.value);
+            return (
+              <li key={o.value}>
+                <label
+                  title={o.label}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-3 px-3 py-2 text-sm transition-colors",
+                    checked ? "bg-orange-50 dark:bg-orange-950/30" : "hover:bg-muted/60"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-[#C2410C]"
+                    checked={checked}
+                    onChange={() => toggle(o.value)}
+                  />
+                  <span className="truncate">{o.label}</span>
+                </label>
+              </li>
+            );
+          })}
+          {!options.length ? (
+            <li className="px-3 py-4 text-center text-sm text-muted-foreground">No campaigns.</li>
+          ) : null}
+        </>
+      )}
+    </FilterDropdown>
+  );
+}
+
 export default function CampaignWorkspaceFilters({
   campaignOptions = [],
-  // [] = All campaigns, [id] = one campaign, [id, id, …] = combined view.
+  // [] = none selected; [id] = one; [id, id, …] = combined. Default is all in the period.
   selectedCampaigns = [],
   onCampaignsChange,
+  /** When true, hide recipient filters (period overview of every campaign in range). */
+  showRecipientFilters = true,
+  /** Removable chips per selected campaign (off when every campaign in the period is ticked). */
+  showCampaignChips = true,
   preset,
   onPresetChange,
   dateFrom,
@@ -217,7 +315,6 @@ export default function CampaignWorkspaceFilters({
   filterSources = [],
   onFilterSourcesChange,
 }) {
-  const isAllCampaigns = selectedCampaigns.length === 0;
   const showReplyFilter = waResponse === "responded";
   const replySelectOptions = useMemo(() => {
     const opts = [
@@ -234,71 +331,67 @@ export default function CampaignWorkspaceFilters({
     return opts;
   }, [waReplyOptions, waReply]);
 
-  const campaignPicker = (
-    <CampaignPickerDropdown
-      options={campaignOptions}
-      selected={selectedCampaigns}
-      onApply={onCampaignsChange}
-      className="w-full sm:w-[300px]"
-    />
-  );
   const campaignLabel = (id) => campaignOptions.find((o) => o.value === id)?.label || id;
 
   return (
     <div className="space-y-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
-      {isAllCampaigns ? (
-        <div className="flex flex-wrap items-end gap-3">
-          {campaignPicker}
-          <div className="space-y-1.5">
-            <span className="block text-xs text-muted-foreground">Period</span>
-            <div
-              className="flex flex-wrap items-center gap-2"
-              role="tablist"
-              aria-label="Date range preset"
-            >
-              {WATI_DATE_PRESETS.map((p) => (
-                <button
-                  key={p.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={preset === p.value}
-                  onClick={() => onPresetChange?.(p.value)}
-                  className={cn(
-                    "h-9 rounded-md border px-3 text-sm font-medium transition-colors",
-                    preset === p.value
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-input bg-background hover:bg-muted"
-                  )}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <span className="block text-xs text-muted-foreground">Custom range</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => onDateFromChange?.(e.target.value)}
-                className="h-9 w-auto"
-                aria-label="Start date"
-              />
-              <span className="text-sm text-muted-foreground">to</span>
-              <Input
-                type="date"
-                value={dateTo}
-                onChange={(e) => onDateToChange?.(e.target.value)}
-                className="h-9 w-auto"
-                aria-label="End date"
-              />
-            </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <CampaignPickerDropdown
+          options={campaignOptions}
+          selected={selectedCampaigns}
+          onApply={onCampaignsChange}
+          className="w-full sm:w-[300px]"
+        />
+        <div className="space-y-1.5">
+          <span className="block text-xs text-muted-foreground">Period</span>
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="tablist"
+            aria-label="Date range preset"
+          >
+            {WATI_DATE_PRESETS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                role="tab"
+                aria-selected={preset === p.value}
+                onClick={() => onPresetChange?.(p.value)}
+                className={cn(
+                  "h-9 rounded-md border px-3 text-sm font-medium transition-colors",
+                  preset === p.value
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-input bg-background hover:bg-muted"
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
         </div>
-      ) : (
+        <div className="space-y-1.5">
+          <span className="block text-xs text-muted-foreground">Custom range</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => onDateFromChange?.(e.target.value)}
+              className="h-9 w-auto"
+              aria-label="Start date"
+            />
+            <span className="text-sm text-muted-foreground">to</span>
+            <Input
+              type="date"
+              value={dateTo}
+              onChange={(e) => onDateToChange?.(e.target.value)}
+              className="h-9 w-auto"
+              aria-label="End date"
+            />
+          </div>
+        </div>
+      </div>
+
+      {showRecipientFilters && selectedCampaigns.length > 0 ? (
         <div className="flex flex-wrap items-end gap-3">
-          {campaignPicker}
           <div className="min-w-[220px] flex-1 space-y-1.5">
             <Label htmlFor="wati-recipient-search" className="text-xs text-muted-foreground">
               Search student or contact
@@ -356,9 +449,9 @@ export default function CampaignWorkspaceFilters({
             className="w-full sm:w-[170px]"
           />
         </div>
-      )}
+      ) : null}
 
-      {selectedCampaigns.length > 1 ? (
+      {showRecipientFilters && showCampaignChips && selectedCampaigns.length > 1 ? (
         <CampaignChips
           campaigns={selectedCampaigns.map((id) => ({ id, label: campaignLabel(id) }))}
           onRemove={(id) => onCampaignsChange?.(selectedCampaigns.filter((v) => v !== id))}

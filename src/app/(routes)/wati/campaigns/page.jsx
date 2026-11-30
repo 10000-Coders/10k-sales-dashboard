@@ -5,7 +5,7 @@ import { useDispatch, useSelector } from "react-redux";
 import { useRouter, useSearchParams } from "next/navigation";
 import withPrivateAuth from "@/components/withPrivateAuth";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ArrowLeft, Loader2, Megaphone, RefreshCw } from "lucide-react";
+import { ArrowLeft, Download, Loader2, Megaphone, RefreshCw } from "lucide-react";
 import CampaignWorkspaceFilters, {
   MAX_SELECTED_CAMPAIGNS,
   MESSAGE_STATUS_FILTER_OPTIONS,
@@ -14,7 +14,7 @@ import CampaignWorkspaceFilters, {
 } from "@/components/wati/CampaignWorkspaceFilters";
 import CreateCampaignDrawer from "@/components/wati/CreateCampaignDrawer";
 import CampaignRecipientsTable from "@/components/wati/CampaignRecipientsTable";
-import CampaignsTable from "@/components/wati/CampaignsTable";
+import CampaignsTable, { sumCampaignRows } from "@/components/wati/CampaignsTable";
 import WatiMetricTiles from "@/components/wati/WatiMetricTiles";
 import RecipientDetailDrawer from "@/components/wati/RecipientDetailDrawer";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import {
   WATI_CAMPAIGNS_PAGE_SIZE,
   WATI_TABLE_PAGE_SIZE,
   closeRecipientDrawer,
+  exportRecipients,
   fetchCampaignDetail,
   fetchCampaignMetrics,
   fetchOverview,
@@ -29,7 +30,7 @@ import {
   fetchRecipients,
   openRecipientDrawer,
 } from "@/redux/features/wati/watiSlice";
-import { getRangeForPreset } from "@/lib/dateUtils";
+import { getWatiRangeForPreset } from "@/lib/dateUtils";
 import { useDebounce } from "@/hooks/useDebounce";
 
 const SYNC_POLL_INTERVAL_MS = 15000;
@@ -41,6 +42,50 @@ const ALL_SELECTION = { mode: "all", excluded: new Map(), included: new Map() };
 const EMPTY_PICK = { mode: "some", excluded: new Map(), included: new Map() };
 // After a manual Refresh only: poll briefly while snapshots finish syncing.
 const SYNC_POLL_MAX_MS = 60000;
+
+/** Tile metrics from the same campaign-row sums as the Campaigns table footer. */
+function metricsFromCampaignSums(rows = []) {
+  const t = sumCampaignRows(rows);
+  const delivered = Number(t.delivered) || 0;
+  const replied = Number(t.replied) || 0;
+  return {
+    people: {
+      total: Number(t.recipients) || 0,
+      sent: Number(t.sent) || 0,
+      delivered,
+      read: Number(t.read) || 0,
+      failed: Number(t.failed) || 0,
+      responded: replied,
+      not_responded: Math.max(delivered - replied, 0),
+    },
+    response_rate: delivered ? Math.round((replied / delivered) * 1000) / 10 : 0,
+    countMode: "campaign_sum",
+  };
+}
+
+/** Tile metrics from WATI's period overview (same numbers as the WATI dashboard cards). */
+function metricsFromWatiOverview(overviewMetrics) {
+  if (!overviewMetrics) return null;
+  const sent = Number(overviewMetrics.sent) || 0;
+  const delivered = Number(overviewMetrics.delivered) || 0;
+  const read = Number(overviewMetrics.read) || 0;
+  const replied = Number(overviewMetrics.replied) || 0;
+  const failed = Number(overviewMetrics.failed) || 0;
+  return {
+    people: {
+      // WATI's own total (sent + failed), not the table's row sum, so tiles stay one source.
+      total: sent + failed,
+      sent,
+      delivered,
+      read,
+      failed,
+      responded: replied,
+      not_responded: Math.max(delivered - replied, 0),
+    },
+    response_rate: delivered ? Math.round((replied / delivered) * 1000) / 10 : 0,
+    countMode: "wati_overview",
+  };
+}
 
 function formatSyncedAgo(iso) {
   if (!iso) return null;
@@ -64,14 +109,17 @@ function WatiCampaignsPageInner() {
   const recipients = useSelector((state) => state.wati.recipients);
   const metricsState = useSelector((state) => state.wati.metrics);
   const drawer = useSelector((state) => state.wati.drawer);
+  const exporting = useSelector((state) => state.wati.responses.exporting);
+  const exportError = useSelector((state) => state.wati.responses.exportError);
 
-  const campaignFromUrl = searchParams?.get("campaign") || "all";
+  const campaignFromUrl = searchParams?.get("campaign") || "";
 
+  // Comma-separated ids. Empty = none yet (auto-filled from the period once overview loads).
   const [selectedCampaign, setSelectedCampaign] = useState(
-    campaignFromUrl && campaignFromUrl !== "all" ? campaignFromUrl : "all"
+    campaignFromUrl && campaignFromUrl !== "all" ? campaignFromUrl : ""
   );
   const [preset, setPreset] = useState("last30");
-  const initialRange = getRangeForPreset("last30");
+  const initialRange = getWatiRangeForPreset("last30");
   const [dateFrom, setDateFrom] = useState(initialRange.from);
   const [dateTo, setDateTo] = useState(initialRange.to);
   const [search, setSearch] = useState("");
@@ -91,23 +139,50 @@ function WatiCampaignsPageInner() {
   // Silent overview polling only after the user clicks Refresh (not on every page open).
   const [overviewPollEnabled, setOverviewPollEnabled] = useState(false);
   const sourceFilterParam = filterSources.join(",");
+  // Re-select every campaign in the period when the date range changes.
+  // Period the current selection was made for. Until it equals the active range, the
+  // selection still belongs to the previous period, so nothing is fetched for it.
+  const [selectionRange, setSelectionRange] = useState("");
 
   const debouncedSearch = useDebounce(search, 400);
-  const isAll = !selectedCampaign || selectedCampaign === "all";
-  // `selectedCampaign` is "all", one id, or "id1,id2,…" (combined view of several campaigns).
+  // Explicit ticked campaign ids (never a magic "all" value).
   const selectedCampaignIds = useMemo(
-    () => (isAll ? [] : String(selectedCampaign).split(",").filter(Boolean)),
-    [isAll, selectedCampaign]
+    () =>
+      !selectedCampaign || selectedCampaign === "all"
+        ? []
+        : String(selectedCampaign).split(",").filter(Boolean),
+    [selectedCampaign]
   );
+  const periodCampaignIds = useMemo(
+    () =>
+      (overview.data?.results || [])
+        .map((r) => String(r.id))
+        .filter(Boolean)
+        .slice(0, MAX_SELECTED_CAMPAIGNS),
+    [overview.data?.results]
+  );
+  // Overview table when every campaign in the period is selected (default).
+  const isAll =
+    periodCampaignIds.length > 0 &&
+    selectedCampaignIds.length === periodCampaignIds.length &&
+    periodCampaignIds.every((id) => selectedCampaignIds.includes(id));
+  const isNone = selectedCampaignIds.length === 0;
   const isMulti = selectedCampaignIds.length > 1;
-  const showReplyColumn = !isAll && waResponse === "responded";
+  const selectionReady = selectionRange === `${dateFrom}|${dateTo}`;
+  const showReplyColumn = !isNone && waResponse === "responded";
   const replyFilter = showReplyColumn ? waReply : "";
+  // All campaigns selected: the Students & contacts list loads only once a search or
+  // filter is applied (an unfiltered list across every campaign is too heavy to default to).
+  const allViewFiltered = Boolean(
+    isAll && (appliedSearch || messageStatus || waResponse || filterSources.length)
+  );
+  const showPeopleList = !isNone && (!isAll || allViewFiltered);
 
   useEffect(() => {
     const fromUrl = searchParams?.get("campaign");
-    if (fromUrl && fromUrl !== selectedCampaign) {
-      setSelectedCampaign(fromUrl === "all" || !fromUrl ? "all" : fromUrl);
-    }
+    if (fromUrl == null) return;
+    const normalized = fromUrl === "all" ? "" : fromUrl;
+    if (normalized !== selectedCampaign) setSelectedCampaign(normalized);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
@@ -134,26 +209,28 @@ function WatiCampaignsPageInner() {
   // Several campaigns: the combined detail carries the tiles and per-campaign rows.
   // Tiles describe the campaigns + period only — the list filters never refetch them.
   useEffect(() => {
-    if (isAll) return;
+    if (!selectionReady || isAll || isNone) return;
     dispatch(fetchCampaignDetail(selectedCampaign));
-  }, [dispatch, isAll, selectedCampaign]);
+  }, [dispatch, selectionReady, isAll, isNone, selectedCampaign]);
 
-  // Tiles for All (every campaign in the period) and for one campaign.
+  // Tiles for period overview and for one campaign (sums also come from campaign rows).
   useEffect(() => {
-    if (isMulti) return;
+    if (!selectionReady || isMulti || isNone) return;
     dispatch(
       fetchCampaignMetrics(
         isAll ? { date_from: dateFrom, date_to: dateTo } : { ids: String(selectedCampaign) }
       )
     );
-  }, [dispatch, isAll, isMulti, selectedCampaign, dateFrom, dateTo]);
+  }, [dispatch, selectionReady, isAll, isNone, isMulti, selectedCampaign, dateFrom, dateTo]);
 
   useEffect(() => {
-    // All view is campaign-centric; recipients load only for a single campaign.
-    if (isAll) return;
+    // Narrowed selection: always load recipients. All selected: only when filtered.
+    if (!selectionReady || !showPeopleList) return;
     dispatch(
       fetchRecipients({
-        broadcastId: selectedCampaign,
+        // All selected: send the period, not every id (keeps the URL short).
+        broadcastId: isAll ? "" : selectedCampaign,
+        scope: isAll ? "period" : "",
         search: appliedSearch,
         message_status: messageStatus,
         wa_response: waResponse,
@@ -170,6 +247,8 @@ function WatiCampaignsPageInner() {
   }, [
     recipientOrdering,
     dispatch,
+    selectionReady,
+    showPeopleList,
     isAll,
     selectedCampaign,
     appliedSearch,
@@ -235,12 +314,41 @@ function WatiCampaignsPageInner() {
     [router, searchParams]
   );
 
+  // When the period loads or the date range changes, tick every campaign in that period.
+  // Wait for the overview of *this* range: right after a period change the store still holds
+  // the previous period's rows, and acting on them kept the old campaigns selected.
+  useEffect(() => {
+    const rangeKey = `${dateFrom}|${dateTo}`;
+    if (overview.loading || overview.error || overview.range !== rangeKey) return;
+    if (selectionRange === rangeKey) return;
+    setSelectionRange(rangeKey);
+    // An empty period clears the selection ("No campaigns in this period").
+    const next = periodCampaignIds.join(",");
+    if (next === selectedCampaign) return;
+    setSelectedCampaign(next);
+    setRecipientsPage(1);
+    dispatch(closeRecipientDrawer());
+    // Every campaign in the period is selected: no ids in the address bar.
+    syncCampaignUrl("");
+  }, [
+    dispatch,
+    periodCampaignIds,
+    dateFrom,
+    dateTo,
+    overview.loading,
+    overview.error,
+    overview.range,
+    selectionRange,
+    selectedCampaign,
+    syncCampaignUrl,
+  ]);
+
   const handleRefresh = useCallback(async () => {
     setAppliedSearch(search.trim());
     setRefreshing(true);
     try {
-      const campaignId = selectedCampaign && selectedCampaign !== "all" ? selectedCampaign : "";
-      // Single campaign: the detail refresh rebuilds the contact list from WATI (and re-checks
+      const campaignId = isAll || isNone ? "" : selectedCampaign;
+      // Single/multi: the detail refresh rebuilds the contact list from WATI (and re-checks
       // "failed" contacts against their chats) — load the table only after it finishes, so
       // the table shows the corrected statuses instead of a half-rebuilt list.
       if (campaignId) {
@@ -254,8 +362,8 @@ function WatiCampaignsPageInner() {
         );
       }
       await Promise.all([
-        // All view: enqueue a background WATI sync for this page's campaigns.
-        // Single campaign: only that campaign is recomputed (detail refresh below).
+        // Period overview: enqueue a background WATI sync for this page's campaigns.
+        // Selection: only those campaigns are recomputed (detail refresh above).
         dispatch(
           fetchOverview({
             date_from: dateFrom,
@@ -286,7 +394,7 @@ function WatiCampaignsPageInner() {
       ]);
       pollStartedAtRef.current = Date.now();
       setPollExpired(false);
-      // All-campaigns Refresh may enqueue background sync — allow brief silent polls.
+      // Period Refresh may enqueue background sync — allow brief silent polls.
       if (!campaignId) setOverviewPollEnabled(true);
     } finally {
       setRefreshing(false);
@@ -295,6 +403,8 @@ function WatiCampaignsPageInner() {
     dispatch,
     search,
     selectedCampaign,
+    isAll,
+    isNone,
     isMulti,
     dateFrom,
     dateTo,
@@ -306,7 +416,7 @@ function WatiCampaignsPageInner() {
     recipientOrdering,
   ]);
 
-  /** Accepts one id, "all", or an array of ids (multi-select / "Open selected"). */
+  /** Accepts one id or an array of ids from the checkbox picker. [] = none selected. */
   const handleCampaignChange = useCallback(
     (value) => {
       const ids = Array.isArray(value)
@@ -314,44 +424,62 @@ function WatiCampaignsPageInner() {
         : value && value !== "all"
           ? [String(value)]
           : [];
-      const next = ids.length ? ids.join(",") : "all";
-      // Adding/removing campaigns keeps the student filters; going to or from the All view
-      // (a different screen) starts them fresh.
-      const crossesAll = next === "all" || isAll;
+      const next = ids.join(",");
+      const nextIsAll =
+        periodCampaignIds.length > 0 &&
+        ids.length === periodCampaignIds.length &&
+        periodCampaignIds.every((id) => ids.includes(id));
+      const wasAllOrNone = isAll || isNone;
+      const crossesOverview = nextIsAll || wasAllOrNone || !ids.length;
       setSelectedCampaign(next);
       setRecipientsPage(1);
-      if (crossesAll) {
+      if (crossesOverview) {
         setSearch("");
         setAppliedSearch("");
         setWaResponse("");
         setWaReply("");
         setReplyOptions([]);
+        setMessageStatus("");
+        setFilterSources([]);
       }
       dispatch(closeRecipientDrawer());
-      syncCampaignUrl(next);
+      // All selected → no ids in the address bar (it is also sent as Referer on API calls).
+      syncCampaignUrl(nextIsAll ? "" : next);
     },
-    [dispatch, syncCampaignUrl, isAll]
+    [dispatch, syncCampaignUrl, isAll, isNone, periodCampaignIds]
   );
 
   const handlePresetChange = useCallback((value) => {
     setPreset(value);
-    const range = getRangeForPreset(value);
+    const range = getWatiRangeForPreset(value);
     setDateFrom(range.from);
     setDateTo(range.to);
     setRecipientsPage(1);
   }, []);
 
-  const handleDateFromChange = useCallback((value) => {
-    setPreset("");
-    setDateFrom(value);
-    setRecipientsPage(1);
-  }, []);
+  // Custom range: ignore a cleared input, and keep from <= to (moving one end past the
+  // other drags the other end along instead of asking WATI for an empty, inverted range).
+  const handleDateFromChange = useCallback(
+    (value) => {
+      if (!value) return;
+      setPreset("");
+      setDateFrom(value);
+      if (dateTo && value > dateTo) setDateTo(value);
+      setRecipientsPage(1);
+    },
+    [dateTo]
+  );
 
-  const handleDateToChange = useCallback((value) => {
-    setPreset("");
-    setDateTo(value);
-    setRecipientsPage(1);
-  }, []);
+  const handleDateToChange = useCallback(
+    (value) => {
+      if (!value) return;
+      setPreset("");
+      setDateTo(value);
+      if (dateFrom && value < dateFrom) setDateFrom(value);
+      setRecipientsPage(1);
+    },
+    [dateFrom]
+  );
 
   const campaignOptions = useMemo(() => {
     const rows = overview.data?.results || [];
@@ -375,31 +503,74 @@ function WatiCampaignsPageInner() {
     return opts;
   }, [overview.data?.results, isMulti, selectedCampaignIds, detail.data]);
 
-  // One tiles row for every view. List filters only narrow the Students & contacts table.
-  // Several campaigns: the combined detail (ignore a single-campaign payload still on screen).
-  const tileMetrics = isMulti
-    ? String(detail.data?.id || "") === String(selectedCampaign)
-      ? detail.data?.metrics || null
-      : null
-    : metricsState.data?.metrics || null;
-  const tilesLoading = isMulti ? detail.loading : metricsState.loading;
-  const tilesError = isMulti ? detail.error : metricsState.error;
-  const tilesScope = isAll
-    ? "All campaigns in this period"
-    : isMulti
-      ? `${selectedCampaignIds.length} selected campaigns`
-      : "This campaign";
-  // Campaigns table under the tiles: the selection's rows, or the one open campaign.
+  const tilesScope = isNone
+    ? "No campaigns selected"
+    : isAll
+      ? `${selectedCampaignIds.length} campaigns in this period`
+      : isMulti
+        ? `${selectedCampaignIds.length} selected campaigns`
+        : "This campaign";
+  // Same snapshot rows as the period table, filtered to the ticked campaigns.
+  // Using overview for both "all selected" and "subset" keeps unchecking subtractive.
+  const selectedOverviewRows = useMemo(() => {
+    if (isNone) return [];
+    const overviewRows = overview.data?.results || [];
+    if (isAll) return overviewRows;
+    const selected = new Set(selectedCampaignIds);
+    return overviewRows.filter((r) => selected.has(String(r.id)));
+  }, [isNone, isAll, overview.data?.results, selectedCampaignIds]);
+
+  // Campaigns table under the tiles when a subset is selected.
   const singleCampaignRows = useMemo(() => {
-    if (isAll) return [];
+    if (isAll || isNone) return [];
+    if (selectedOverviewRows.length) return selectedOverviewRows;
     if (isMulti) {
       return String(detail.data?.id || "") === String(selectedCampaign) ? detail.data?.rows || [] : [];
     }
     const id = String(selectedCampaign);
-    const fromOverview = (overview.data?.results || []).find((r) => String(r.id) === id);
-    if (fromOverview) return [fromOverview];
     return String(detail.data?.id || "") === id ? [detail.data] : [];
-  }, [isAll, isMulti, selectedCampaign, detail.data, overview.data?.results]);
+  }, [
+    isAll,
+    isNone,
+    isMulti,
+    selectedOverviewRows,
+    selectedCampaign,
+    detail.data,
+  ]);
+
+  // Period view: WATI overview totals (match WATI UI). Subset: sum of selected campaign rows.
+  const campaignRowsForTiles = isNone ? [] : isAll ? selectedOverviewRows : singleCampaignRows;
+  const tileMetrics = useMemo(() => {
+    if (isNone) return null;
+    if (isAll) {
+      const fromWati = metricsFromWatiOverview(overview.data?.overview_metrics);
+      if (fromWati && (fromWati.people.sent || fromWati.people.delivered || fromWati.people.failed)) {
+        return fromWati;
+      }
+    }
+    if (!campaignRowsForTiles.length) return null;
+    return metricsFromCampaignSums(campaignRowsForTiles);
+  }, [isNone, isAll, overview.data?.overview_metrics, campaignRowsForTiles]);
+  // All view: sync note from the listed rows (the combined detail isn't loaded there).
+  const allViewSync = useMemo(() => {
+    if (!isAll) return null;
+    const times = selectedOverviewRows.map((r) => r.synced_at).filter(Boolean).sort();
+    return {
+      total: selectedOverviewRows.length,
+      synced: times.length,
+      partial: selectedOverviewRows.filter((r) => r.sync_error).length,
+      latest_synced_at: times.length ? times[times.length - 1] : null,
+    };
+  }, [isAll, selectedOverviewRows]);
+  const tilesLoading = overview.loading;
+  const tilesError = overview.error;
+  // Unique-people total for the Students & contacts "showing X of Y" line (not campaign sums).
+  // All view has no combined detail loaded, so it shows the plain filtered count.
+  const uniquePeopleTotal = isAll
+    ? null
+    : isMulti
+    ? detail.data?.metrics?.people?.total
+    : metricsState.data?.metrics?.people?.total;
   const filtersActive = Boolean(
     appliedSearch || messageStatus || waResponse || replyFilter || sourceFilterParam
   );
@@ -482,10 +653,13 @@ function WatiCampaignsPageInner() {
   ]);
 
   const followUpAudience = useMemo(() => {
-    if (isAll) return null;
-    const combinedNames = isMulti
-      ? (detail.data?.campaigns || []).map((c) => c?.name).filter(Boolean)
-      : [];
+    if (!showPeopleList) return null;
+    // All view loads no combined detail; take the names from the period overview rows.
+    const combinedNames = isAll
+      ? (overview.data?.results || []).map((r) => r?.name).filter(Boolean)
+      : isMulti
+        ? (detail.data?.campaigns || []).map((c) => c?.name).filter(Boolean)
+        : [];
     return {
       // Several campaigns → the backend combines them to one row (and one send) per person.
       broadcastId: isMulti ? null : String(selectedCampaign),
@@ -513,9 +687,11 @@ function WatiCampaignsPageInner() {
     };
   }, [
     isAll,
+    showPeopleList,
     isMulti,
     selectedCampaign,
     selectedCampaignIds,
+    overview.data?.results,
     detail.data?.name,
     detail.data?.campaigns,
     appliedSearch,
@@ -531,24 +707,58 @@ function WatiCampaignsPageInner() {
   /** Responded leads page for the selection (or one campaign of it), keeping the Source filter. */
   const goToResponded = useCallback(
     ({ campaign = "", followUp = "" } = {}) => {
-      // All view: the period's campaigns (the picker cap applies on the Responded page).
-      const periodIds = (overview.data?.results || [])
-        .map((r) => String(r.id))
-        .slice(0, MAX_SELECTED_CAMPAIGNS);
-      const ids = selectedCampaignIds.length
-        ? selectedCampaignIds
-        : campaign
-          ? [campaign]
-          : periodIds;
-      if (!ids.length) return;
-      const q = new URLSearchParams({ campaign: ids.join(",") });
-      if (campaign && ids.length > 1) q.set("only", campaign);
+      // All selected: hand over the period ("scope=period"), not every campaign id.
+      const q = new URLSearchParams();
+      if (isAll || (!selectedCampaignIds.length && !campaign)) {
+        if (!periodCampaignIds.length) return;
+        q.set("scope", "period");
+        if (campaign) q.set("only", campaign);
+      } else {
+        const ids = selectedCampaignIds.length ? selectedCampaignIds : [campaign];
+        q.set("campaign", ids.join(","));
+        if (campaign && ids.length > 1) q.set("only", campaign);
+      }
       if (followUp) q.set("follow_up", followUp);
       if (sourceFilterParam) q.set("source", sourceFilterParam);
+      if (preset) q.set("preset", preset);
+      if (dateFrom) q.set("date_from", dateFrom);
+      if (dateTo) q.set("date_to", dateTo);
       router.push(`/wati/campaigns/responded?${q}`);
     },
-    [router, selectedCampaignIds, sourceFilterParam, overview.data?.results]
+    [router, isAll, periodCampaignIds, selectedCampaignIds, sourceFilterParam, preset, dateFrom, dateTo]
   );
+
+  /** Excel of every person matching the current filters (all pages, not the table page). */
+  const handleExportExcel = useCallback(() => {
+    if (!showPeopleList || exporting || !recipientsCount) return;
+    dispatch(
+      exportRecipients({
+        ids: isAll ? [] : selectedCampaignIds,
+        scope: isAll ? "period" : "",
+        search: appliedSearch,
+        message_status: messageStatus,
+        wa_response: waResponse,
+        reply_choice: replyFilter,
+        source: sourceFilterParam,
+        date_from: dateFrom,
+        date_to: dateTo,
+      })
+    );
+  }, [
+    dispatch,
+    showPeopleList,
+    exporting,
+    recipientsCount,
+    isAll,
+    selectedCampaignIds,
+    appliedSearch,
+    messageStatus,
+    waResponse,
+    replyFilter,
+    sourceFilterParam,
+    dateFrom,
+    dateTo,
+  ]);
 
   const recipientsRef = useRef(null);
   const handleTileClick = useCallback(
@@ -603,14 +813,14 @@ function WatiCampaignsPageInner() {
         <CardHeader>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              {isAll ? null : (
+              {!isAll && !isNone ? (
                 <button
                   type="button"
-                  onClick={() => handleCampaignChange("all")}
+                  onClick={() => handleCampaignChange(periodCampaignIds)}
                   className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
-                  All campaigns
+                  All campaigns in period
                   {isMulti ? (
                     <span className="text-muted-foreground/70">/ {selectedCampaignIds.length} selected</span>
                   ) : detail.data?.name ? (
@@ -619,14 +829,16 @@ function WatiCampaignsPageInner() {
                     </span>
                   ) : null}
                 </button>
-              )}
+              ) : null}
               <CardTitle className="text-2xl">WATI campaigns</CardTitle>
               <CardDescription>
-                {isAll
-                  ? "Results for the period. Pick campaigns to analyse them together."
-                  : isMulti
-                    ? "Combined results of the selected campaigns."
-                    : "Results and recipients of this campaign."}
+                {isNone
+                  ? "Select campaigns in the picker to see results for this period."
+                  : isAll
+                    ? "All campaigns in this period are selected. Untick any to narrow the view."
+                    : isMulti
+                      ? "Combined results of the selected campaigns."
+                      : "Results and recipients of this campaign."}
               </CardDescription>
             </div>
             <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
@@ -646,7 +858,9 @@ function WatiCampaignsPageInner() {
                 )}
                 {showSyncing ? "Syncing…" : "Refresh"}
               </Button>
-              {isMulti && detail.data?.sync ? (
+              {allViewSync?.total ? (
+                <SyncNote sync={allViewSync} />
+              ) : isMulti && !isAll && detail.data?.sync ? (
                 <SyncNote sync={detail.data.sync} />
               ) : lastSyncedAt ? (
                 <span className="text-xs text-muted-foreground">
@@ -662,6 +876,8 @@ function WatiCampaignsPageInner() {
         campaignOptions={campaignOptions}
         selectedCampaigns={selectedCampaignIds}
         onCampaignsChange={handleCampaignChange}
+        showRecipientFilters={!isNone}
+        showCampaignChips={!isAll}
         preset={preset}
         onPresetChange={handlePresetChange}
         dateFrom={dateFrom}
@@ -695,17 +911,31 @@ function WatiCampaignsPageInner() {
         }}
       />
 
-      <WatiMetricTiles
-        metrics={tileMetrics}
-        loading={tilesLoading}
-        error={tilesError}
-        scopeLabel={tilesScope}
-        onTileClick={handleTileClick}
-        listActions={!isAll}
-      />
+      {isNone ? (
+        <p className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-10 text-center text-sm text-muted-foreground">
+          {periodCampaignIds.length
+            ? "Select at least one campaign and click Apply to see metrics and lists."
+            : "No campaigns in this period. Widen the date range."}
+        </p>
+      ) : (
+        <WatiMetricTiles
+          metrics={tileMetrics}
+          loading={tilesLoading}
+          error={tilesError}
+          scopeLabel={tilesScope}
+          onTileClick={handleTileClick}
+          listActions={!isAll}
+        />
+      )}
 
-      {isAll ? (
+      {isNone ? null : isAll ? (
         <div className="space-y-2">
+          {!allViewFiltered ? (
+            <p className="text-xs text-muted-foreground">
+              Search or use the filters above to list students &amp; contacts across all these
+              campaigns.
+            </p>
+          ) : null}
           <h2 className="text-sm font-semibold text-foreground">
             Campaigns
             {overview.data?.total != null ? (
@@ -720,37 +950,63 @@ function WatiCampaignsPageInner() {
           />
         </div>
       ) : (
+        <div className="space-y-2">
+          <h2 className="text-sm font-semibold text-foreground">
+            {isMulti ? "In these campaigns" : "Campaign"}
+          </h2>
+          <CampaignsTable
+            results={singleCampaignRows}
+            loading={detail.loading && !singleCampaignRows.length}
+            error={detail.error}
+            selectionMode={isMulti}
+            onRowClick={isMulti ? (row) => handleCampaignChange(String(row.id)) : undefined}
+            onRespondedClick={(row) => goToResponded({ campaign: String(row.id) })}
+            emptyMessage="No campaigns selected."
+          />
+        </div>
+      )}
+
+      {showPeopleList ? (
         <>
           {recipients.error ? <p className="text-sm text-destructive">{recipients.error}</p> : null}
-          <div className="space-y-2">
-            <h2 className="text-sm font-semibold text-foreground">
-              {isMulti ? "In these campaigns" : "Campaign"}
-            </h2>
-            <CampaignsTable
-              results={singleCampaignRows}
-              loading={detail.loading && !singleCampaignRows.length}
-              error={detail.error}
-              selectionMode={isMulti}
-              onRowClick={isMulti ? (row) => handleCampaignChange(String(row.id)) : undefined}
-              onRespondedClick={(row) => goToResponded({ campaign: String(row.id) })}
-              emptyMessage="No campaigns selected."
-            />
-          </div>
           <div className="space-y-2" ref={recipientsRef}>
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold text-foreground">
-                Students &amp; contacts
-                {recipients.data ? (
-                  <span className="ml-1 font-normal text-muted-foreground">
-                    {filtersActive && tileMetrics?.people?.total != null
-                      ? `· showing ${formatWatiCount(recipientsCount)} of ${formatWatiCount(tileMetrics.people.total)} people`
-                      : `· ${formatWatiCount(recipientsCount)} people`}
-                  </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-foreground">
+                  Students &amp; contacts
+                  {recipients.data ? (
+                    <span className="ml-1 font-normal text-muted-foreground">
+                      {filtersActive && uniquePeopleTotal != null
+                        ? `· showing ${formatWatiCount(recipientsCount)} of ${formatWatiCount(uniquePeopleTotal)} people`
+                        : `· ${formatWatiCount(recipientsCount)} people`}
+                    </span>
+                  ) : null}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Filters above narrow this list and the Excel export. Tick rows to choose who gets a
+                  follow-up.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-col items-stretch gap-1 sm:items-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-2"
+                  disabled={exporting || recipients.loading || !recipientsCount}
+                  onClick={handleExportExcel}
+                >
+                  {exporting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  Export Excel
+                </Button>
+                {exportError ? (
+                  <span className="max-w-xs text-xs text-destructive">{exportError}</span>
                 ) : null}
-              </h2>
-              <span className="text-xs text-muted-foreground">
-                Filters above narrow this list. Tick rows to choose who gets a follow-up.
-              </span>
+              </div>
             </div>
             <div className="flex flex-col gap-2 rounded-lg border border-orange-200 bg-orange-50/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 text-xs text-foreground">
@@ -820,7 +1076,7 @@ function WatiCampaignsPageInner() {
             />
           </div>
         </>
-      )}
+      ) : null}
 
       <CreateCampaignDrawer
         open={followUpOpen}

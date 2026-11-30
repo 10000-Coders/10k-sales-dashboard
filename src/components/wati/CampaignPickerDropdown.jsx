@@ -29,7 +29,7 @@ function readHideTest() {
  * loads the combined view once instead of five times.
  *
  * options:  [{ value, label }]
- * selected: ids currently applied ([] = All campaigns)
+ * selected: ids currently applied ([] = none selected)
  * onApply:  (ids[]) => void
  */
 export default function CampaignPickerDropdown({
@@ -50,7 +50,7 @@ export default function CampaignPickerDropdown({
   }, []);
 
   const displayLabel = useMemo(() => {
-    if (!selected.length) return <span>All campaigns</span>;
+    if (!selected.length) return <span className="text-muted-foreground">Select campaigns</span>;
     if (selected.length === 1) {
       return <span>{options.find((o) => o.value === selected[0])?.label ?? selected[0]}</span>;
     }

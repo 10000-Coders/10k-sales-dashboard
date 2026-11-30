@@ -23,6 +23,11 @@ function detailArgId(action) {
   return String(typeof arg === "object" && arg ? arg.broadcastId : arg || "");
 }
 
+/** Period key shared by the overview reducers and the campaigns page ("from|to"). */
+export function overviewRangeKey(arg) {
+  return `${arg?.date_from || ""}|${arg?.date_to || ""}`;
+}
+
 export const fetchOverview = createAsyncThunk(
   "wati/fetchOverview",
   async (
@@ -140,6 +145,8 @@ export const fetchRecipients = createAsyncThunk(
       // One campaign inside the selection, and "none" = replied with no CRM follow-up.
       campaign = "",
       follow_up = "",
+      // "period" = every campaign in date_from..date_to (no ids in the URL).
+      scope = "",
     } = {},
     { rejectWithValue }
   ) => {
@@ -148,7 +155,8 @@ export const fetchRecipients = createAsyncThunk(
         page: String(page),
         page_size: String(page_size),
       });
-      if (broadcastId && broadcastId !== "all") params.set("broadcast_id", broadcastId);
+      if (scope) params.set("scope", scope);
+      else if (broadcastId && broadcastId !== "all") params.set("broadcast_id", broadcastId);
       if (db) params.set("db", "1");
       if (campaign) params.set("campaign", campaign);
       if (follow_up) params.set("follow_up", follow_up);
@@ -163,6 +171,8 @@ export const fetchRecipients = createAsyncThunk(
       // All campaigns → unique contacts; single campaign → full recipient list.
       if (unique === true || unique === false) {
         params.set("unique", String(unique));
+      } else if (scope) {
+        params.set("unique", "false"); // a period behaves like a multi-campaign selection
       } else if (!broadcastId || broadcastId === "all") {
         params.set("unique", "true");
       } else {
@@ -177,9 +187,12 @@ export const fetchRecipients = createAsyncThunk(
   }
 );
 
-/** Shared query string for the Responded leads page (summary, list, export). */
+/** Shared query string for recipients summary, list, and Excel export. */
 export function responsesQuery({
   ids = [],
+  // "period" (with no ids) = every campaign in date_from..date_to, resolved by the backend —
+  // keeps "all campaigns selected" URLs short however many campaigns the period holds.
+  scope = "",
   campaign = "",
   source = "",
   message_status = "",
@@ -187,9 +200,12 @@ export function responsesQuery({
   reply_choice = "",
   follow_up = "",
   search = "",
+  date_from = "",
+  date_to = "",
 } = {}) {
   const params = new URLSearchParams();
   if (ids.length) params.set("ids", ids.join(","));
+  else if (scope) params.set("scope", scope);
   if (campaign) params.set("campaign", campaign);
   if (source) params.set("source", source);
   if (message_status) params.set("message_status", message_status);
@@ -197,6 +213,8 @@ export function responsesQuery({
   if (reply_choice) params.set("reply_choice", reply_choice);
   if (follow_up) params.set("follow_up", follow_up);
   if (search) params.set("search", search);
+  if (date_from) params.set("date_from", date_from);
+  if (date_to) params.set("date_to", date_to);
   return params;
 }
 
@@ -230,7 +248,8 @@ export const fetchResponsesList = createAsyncThunk(
       if (filters.ids?.length) params.set("broadcast_id", filters.ids.join(","));
       if (filters.reply_choice) params.set("sales_outcome", filters.reply_choice);
       params.set("db", "1");
-      params.set("unique", "false");
+      // Students & contacts list: one row per person (unique). Charts above use campaign-sum.
+      params.set("unique", "true");
       params.set("page", String(page));
       params.set("page_size", String(page_size));
       if (ordering) params.set("ordering", ordering);
@@ -257,7 +276,7 @@ export const exportRecipients = createAsyncThunk(
       const response = await axios.post(`/wati/recipients/export/`, body, { responseType: "blob" });
       const name = filenameFromDisposition(
         response.headers?.["content-disposition"],
-        "wati-responded-leads.xlsx"
+        "wati-recipients.xlsx"
       );
       const url = window.URL.createObjectURL(response.data);
       const link = document.createElement("a");
@@ -405,6 +424,9 @@ const initialState = {
     loading: false,
     error: null,
     data: null,
+    // "date_from|date_to" of the latest request, and of the data currently held.
+    requestedRange: "",
+    range: "",
   },
   detail: {
     loading: false,
@@ -475,16 +497,22 @@ const watiSlice = createSlice({
       .addCase(fetchOverview.pending, (state, action) => {
         // Silent polls (while snapshots sync) keep the table visible — no skeleton flash.
         if (action.meta.arg?.silent) return;
+        state.overview.requestedRange = overviewRangeKey(action.meta.arg);
         state.overview.loading = true;
         state.overview.error = null;
       })
       .addCase(fetchOverview.fulfilled, (state, action) => {
+        // A slower response for a period the user has already left must not replace it.
+        const range = overviewRangeKey(action.meta.arg);
+        if (state.overview.requestedRange && range !== state.overview.requestedRange) return;
         state.overview.loading = false;
         state.overview.data = action.payload;
+        state.overview.range = range;
       })
       .addCase(fetchOverview.rejected, (state, action) => {
         // A failed background poll keeps the last good table instead of an error state.
         if (action.meta.arg?.silent) return;
+        if (overviewRangeKey(action.meta.arg) !== state.overview.requestedRange) return;
         state.overview.loading = false;
         state.overview.error = action.payload?.detail || "Failed to load WATI campaigns.";
       })
