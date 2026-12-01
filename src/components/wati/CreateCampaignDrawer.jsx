@@ -15,7 +15,6 @@ import useToast from "@/hooks/useToast";
 import {
   createOutboundCampaign,
   estimateOutboundCampaign,
-  fetchCampaignTypes,
   fetchWatiTemplates,
 } from "@/redux/features/wati/watiSlice";
 
@@ -250,7 +249,6 @@ export default function CreateCampaignDrawer({
 
   const [step, setStep] = useState(1);
   const [broadcastName, setBroadcastName] = useState("");
-  const [campaignType, setCampaignType] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [paramMapping, setParamMapping] = useState({});
   const [scheduledAtLocal, setScheduledAtLocal] = useState("");
@@ -267,7 +265,6 @@ export default function CreateCampaignDrawer({
 
   const nameValid = isCleanCampaignName(broadcastName);
   const contentValid =
-    Boolean(campaignType) &&
     Boolean(templateName) &&
     (!(selectedTemplate?.param_names || []).length ||
       (selectedTemplate?.param_names || []).every((name) => paramMapping[name]));
@@ -276,23 +273,16 @@ export default function CreateCampaignDrawer({
     if (!open) return;
     setStep(1);
     setBroadcastName(suggestFollowUpName(audience));
-    setCampaignType("");
     setTemplateName("");
     setParamMapping({});
     setScheduledAtLocal("");
     setSubmitting(false);
     setEstimate(null);
-    dispatch(fetchCampaignTypes());
+    // Every approved WATI template (no campaign-type filter any more).
+    dispatch(fetchWatiTemplates());
     // Audience is captured when the wizard opens; it must not reset the form mid-flow.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, dispatch]);
-
-  useEffect(() => {
-    if (!open || !campaignType) return;
-    dispatch(fetchWatiTemplates({ type: campaignType }));
-    setTemplateName("");
-    setParamMapping({});
-  }, [open, campaignType, dispatch]);
 
   useEffect(() => {
     if (!selectedTemplate?.param_names?.length) {
@@ -353,7 +343,6 @@ export default function CreateCampaignDrawer({
       const campaign = await dispatch(
         createOutboundCampaign({
           broadcast_name: broadcastName.trim(),
-          campaign_type: campaignType,
           template_name: templateName,
           template_id: selectedTemplate?.id || "",
           ...recipientsPayload(audience, leadIds),
@@ -485,80 +474,50 @@ export default function CreateCampaignDrawer({
               <div className="grid items-start gap-5 lg:grid-cols-2">
                 <div className="min-w-0 space-y-4">
                   <div className="space-y-2">
-                    <Label>Campaign type</Label>
-                    {outbound.typesLoading ? (
+                    <Label>Template</Label>
+                    {outbound.templatesLoading ? (
                       <div className="flex justify-center py-6">
                         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                       </div>
                     ) : (
-                      <div className="space-y-2">
-                        {(outbound.types || []).map((t) => (
+                      <div className="max-h-[min(40vh,22rem)] space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain pr-1">
+                        {(outbound.templates || []).map((t) => (
                           <button
-                            key={t.slug}
+                            key={t.id || t.name}
                             type="button"
-                            onClick={() => setCampaignType(t.slug)}
+                            onClick={() => setTemplateName(t.name)}
+                            title={t.name}
                             className={cn(
-                              "w-full rounded-lg border px-3 py-2.5 text-left text-sm hover:bg-muted/50",
-                              campaignType === t.slug && "border-[#FF8000] bg-orange-50"
+                              "block w-full min-w-0 rounded-lg border px-3 py-2.5 text-left text-sm hover:bg-muted/50",
+                              templateName === t.name && "border-[#FF8000] bg-orange-50"
                             )}
                           >
-                            {t.name}
+                            <div className="truncate font-medium">{t.name}</div>
+                            <div className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground">
+                              {t.body || t.header || "No preview text"}
+                            </div>
+                            {t.buttons?.length ? (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {t.buttons.map((b, i) => (
+                                  <span
+                                    key={`${b.text}-${i}`}
+                                    className="max-w-full truncate rounded-full border border-[#027eb5]/25 bg-[#027eb5]/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-[#027eb5]"
+                                  >
+                                    {b.text}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
                           </button>
                         ))}
-                        {!outbound.types?.length ? (
-                          <p className="text-sm text-muted-foreground">No campaign types configured.</p>
+                        {!outbound.templates?.length ? (
+                          <p className="text-sm text-muted-foreground">
+                            No approved WATI templates found.
+                          </p>
                         ) : null}
                       </div>
                     )}
                   </div>
-
-                  {campaignType ? (
-                    <div className="space-y-2">
-                      <Label>Template</Label>
-                      {outbound.templatesLoading ? (
-                        <div className="flex justify-center py-6">
-                          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                        </div>
-                      ) : (
-                        <div className="max-h-[min(40vh,22rem)] space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain pr-1">
-                          {(outbound.templates || []).map((t) => (
-                            <button
-                              key={t.id || t.name}
-                              type="button"
-                              onClick={() => setTemplateName(t.name)}
-                              title={t.name}
-                              className={cn(
-                                "block w-full min-w-0 rounded-lg border px-3 py-2.5 text-left text-sm hover:bg-muted/50",
-                                templateName === t.name && "border-[#FF8000] bg-orange-50"
-                              )}
-                            >
-                              <div className="truncate font-medium">{t.name}</div>
-                              <div className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground">
-                                {t.body || t.header || "No preview text"}
-                              </div>
-                              {t.buttons?.length ? (
-                                <div className="mt-1.5 flex flex-wrap gap-1">
-                                  {t.buttons.map((b, i) => (
-                                    <span
-                                      key={`${b.text}-${i}`}
-                                      className="max-w-full truncate rounded-full border border-[#027eb5]/25 bg-[#027eb5]/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-[#027eb5]"
-                                    >
-                                      {b.text}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </button>
-                          ))}
-                          {!outbound.templates?.length ? (
-                            <p className="text-sm text-muted-foreground">
-                              No approved templates for this type.
-                            </p>
-                          ) : null}
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
 
                   {selectedTemplate?.param_names?.length ? (
                     <div className="space-y-2 rounded-lg border bg-muted/20 p-3">

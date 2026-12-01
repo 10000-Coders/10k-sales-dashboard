@@ -461,7 +461,16 @@ function RespondedLeadsInner() {
           previewName: row.display_name || row.lead_name || `Contact · ${phone}`,
         })
       );
-      dispatch(fetchRecipientDrawer({ broadcastId, leadOrPhone, phone, scopeCampaign: true }));
+      dispatch(
+        fetchRecipientDrawer({
+          broadcastId,
+          leadOrPhone,
+          phone,
+          scopeCampaign: true,
+          // Every selected campaign this contact received, not just the latest one.
+          campaignIds: Array.isArray(row.campaign_ids) ? row.campaign_ids : [],
+        })
+      );
     },
     [dispatch]
   );

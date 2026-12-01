@@ -306,16 +306,24 @@ export const exportRecipients = createAsyncThunk(
 
 export const fetchRecipientDrawer = createAsyncThunk(
   "wati/fetchRecipientDrawer",
-  async ({ broadcastId, leadOrPhone, phone, scopeCampaign = false }, { rejectWithValue }) => {
+  async (
+    { broadcastId, leadOrPhone, phone, scopeCampaign = false, campaignIds = [] },
+    { rejectWithValue }
+  ) => {
     try {
       const key = encodeURIComponent(leadOrPhone || phone);
       const phoneKey = encodeURIComponent(phone || leadOrPhone);
+      // Several selected campaigns → keep every one of their sends + replies in the chat.
+      const extraIds = (campaignIds || []).map(String).filter((id) => id && id !== String(broadcastId));
+      const historyParams = scopeCampaign
+        ? { scope_campaign: 1, ...(extraIds.length ? { campaign_ids: extraIds.join(",") } : {}) }
+        : undefined;
       const [activityRes, historyRes] = await Promise.all([
         axios.get(`/wati/campaigns/${encodeURIComponent(broadcastId)}/leads/${key}/activity/`),
         axios.get(
           `/wati/campaigns/${encodeURIComponent(broadcastId)}/recipients/${phoneKey}/history/`,
-          // Selected campaign only — All Campaigns keeps the full WhatsApp thread.
-          { params: scopeCampaign ? { scope_campaign: 1 } : undefined }
+          // Selected campaign(s) only — All Campaigns keeps the full WhatsApp thread.
+          { params: historyParams }
         ),
       ]);
       return {
@@ -368,26 +376,11 @@ export const fetchLeadChat = createAsyncThunk(
   }
 );
 
-export const fetchCampaignTypes = createAsyncThunk(
-  "wati/fetchCampaignTypes",
-  async (_, { rejectWithValue }) => {
-    try {
-      const { data } = await axios.get(`/wati/campaign-types/`);
-      return data;
-    } catch (err) {
-      return rejectWithValue(rejectPayload(err, "Failed to load campaign types."));
-    }
-  }
-);
-
 export const fetchWatiTemplates = createAsyncThunk(
   "wati/fetchWatiTemplates",
-  async ({ type = "" } = {}, { rejectWithValue }) => {
+  async (_, { rejectWithValue }) => {
     try {
-      const params = new URLSearchParams();
-      if (type) params.set("type", type);
-      const qs = params.toString();
-      const { data } = await axios.get(`/wati/templates/${qs ? `?${qs}` : ""}`);
+      const { data } = await axios.get(`/wati/templates/`);
       return data;
     } catch (err) {
       return rejectWithValue(rejectPayload(err, "Failed to load templates."));
@@ -456,9 +449,6 @@ const initialState = {
     data: null,
   },
   outbound: {
-    types: [],
-    typesLoading: false,
-    typesError: null,
     templates: [],
     templatesLoading: false,
     templatesError: null,
@@ -644,18 +634,6 @@ const watiSlice = createSlice({
         if (!state.drawer.open || state.drawer.requestId !== action.meta.requestId) return;
         state.drawer.loading = false;
         state.drawer.error = action.payload?.detail || "Failed to load WhatsApp chat.";
-      })
-      .addCase(fetchCampaignTypes.pending, (state) => {
-        state.outbound.typesLoading = true;
-        state.outbound.typesError = null;
-      })
-      .addCase(fetchCampaignTypes.fulfilled, (state, action) => {
-        state.outbound.typesLoading = false;
-        state.outbound.types = action.payload?.results || [];
-      })
-      .addCase(fetchCampaignTypes.rejected, (state, action) => {
-        state.outbound.typesLoading = false;
-        state.outbound.typesError = action.payload?.detail || "Failed to load campaign types.";
       })
       .addCase(fetchWatiTemplates.pending, (state) => {
         state.outbound.templatesLoading = true;

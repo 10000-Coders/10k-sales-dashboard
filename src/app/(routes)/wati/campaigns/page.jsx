@@ -799,8 +799,10 @@ function WatiCampaignsPageInner() {
           broadcastId,
           leadOrPhone: leadOrPhone || phone,
           phone: phone || leadOrPhone,
-          // Scope chat to this send only when a single campaign is selected.
+          // Scope chat to the selected campaign(s); All Campaigns keeps the full thread.
           scopeCampaign: !isAll,
+          // Several selected → every selected campaign this contact received, not just the latest.
+          campaignIds: isMulti && Array.isArray(row.campaign_ids) ? row.campaign_ids : [],
         })
       );
     },
