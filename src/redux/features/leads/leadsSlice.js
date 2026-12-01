@@ -4,7 +4,7 @@ import { logout } from "@/redux/features/user/userAuth";
 
 export const REASSIGN_PAGE_SIZE = 50;
 /** Must match backend sales.bulk_lead_utils.MAX_BULK_LEAD_COUNT */
-export const MAX_BULK_LEAD_IMPORT = 200;
+export const MAX_BULK_LEAD_IMPORT = 2000;
 
 export const bulkCreateLeads = createAsyncThunk(
   "leads/bulkCreateLeads",
@@ -96,7 +96,7 @@ export const fetchLeadsForReassign = createAsyncThunk(
   }
 );
 
-/** Move selected leads to another counselor (from_sales_person optional when lead_ids provided). */
+/** Transfer selected leads to another counselor. Course is not part of a transfer. */
 export const bulkReassignLeads = createAsyncThunk(
   "leads/bulkReassignLeads",
   async ({ fromSalesPerson, toSalesPerson, leadIds, reason }, { rejectWithValue }) => {
