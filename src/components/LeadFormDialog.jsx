@@ -17,6 +17,17 @@ import { getAllStudents, getAllBatchNames } from "@/utils/referrialApis";
 
 const STATUS_OPTIONS = LEAD_STATUS_FORM_OPTIONS;
 
+// Call-attempt statuses that are not offered when creating or updating a lead.
+const HIDDEN_STATUSES = new Set([
+  "callback",
+  "not_answered",
+  "call_busy",
+  "switch_off",
+  "no_incoming",
+  "out_of_service",
+]);
+const FORM_STATUS_OPTIONS = STATUS_OPTIONS.filter((o) => !HIDDEN_STATUSES.has(o.value));
+
 function normalizeMobile(value) {
   const digits = String(value || "").replace(/\D/g, "");
   if (!digits) return "";
@@ -213,6 +224,9 @@ const validateForm = () => {
     if (!form.referrer) nextErrors.referrer = "Student name is required.";
   }
   if (!(form.status || "").trim()) nextErrors.status = "Status is required.";
+  if (form.status === "demo_class" && !(form.course || "").trim()) {
+    nextErrors.course = "Course is required for Demo Class.";
+  }
    if (form.next_follow_up_at) {
      const dt = new Date(form.next_follow_up_at);
      if (isNaN(dt.getTime())) nextErrors.next_follow_up_at = "Enter a valid date/time.";
@@ -401,7 +415,9 @@ const validateForm = () => {
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="course" className="text-xs font-semibold text-gray-700 uppercase">Interested Course</Label>
+                <Label htmlFor="course" className="text-xs font-semibold text-gray-700 uppercase">
+                  Interested Course{form.status === "demo_class" && <span className="text-destructive"> *</span>}
+                </Label>
                 <select
                   id="course"
                   value={form.course}
@@ -411,7 +427,7 @@ const validateForm = () => {
                     errors.course ? "border-destructive" : "border-input"
                   )}
                 >
-                  <option value="">Select course (optional)</option>
+                  <option value="">{form.status === "demo_class" ? "Select course…" : "Select course (optional)"}</option>
                   {LEAD_COURSE_VALUES.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
@@ -553,9 +569,15 @@ const validateForm = () => {
                       errors.status ? "border-destructive" : "border-input"
                     )}
                   >
-                    {STATUS_OPTIONS.map((s) => (
+                    {FORM_STATUS_OPTIONS.map((s) => (
                       <option key={s.value} value={s.value}>{s.label}</option>
                     ))}
+                    {/* A lead already on a hidden status still shows it, but it cannot be picked. */}
+                    {HIDDEN_STATUSES.has(lead?.status) && (
+                      <option value={lead.status} disabled>
+                        {STATUS_OPTIONS.find((s) => s.value === lead.status)?.label}
+                      </option>
+                    )}
                   </select>
                 )}
                 {errors.status && <p className="text-[10px] font-bold text-destructive uppercase">{errors.status}</p>}

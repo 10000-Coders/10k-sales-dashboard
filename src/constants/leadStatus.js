@@ -2,12 +2,10 @@
 
 export const LEAD_STATUS_OPTIONS = [
   { value: "new", label: "New" },
-  { value: "contacted", label: "Contacted" },
   { value: "interested", label: "Interested" },
   { value: "not_interested", label: "Not Interested" },
   { value: "callback", label: "Callback" },
   { value: "wrong_number", label: "Wrong Number" },
-  { value: "already_joined", label: "Already Joined" },
   { value: "already_joined_another_institute", label: "Already Joined Another Institute" },
   { value: "already_joined_our_institute", label: "Already Joined Our Institute" },
   { value: "not_answered", label: "Not Answered" },
@@ -26,7 +24,7 @@ export const FOLLOW_UP_EXEMPT_STATUSES = [
   "enrolled",
   "already_joined",
   "already_joined_another_institute",
-  "already_joined_our_institute",
+  "already_joined_our_institute",  
   "other_language",
   "other_sales_person",
   "no_incoming",
@@ -70,13 +68,11 @@ export const LEAD_CALL_OUTCOME_OPTIONS = [
 
 export const LEAD_STATUS_PREFERRED_ORDER = [
   "new",
-  "contacted",
   "interested",
   "not_interested",
   "callback",
   "enrolled",
   "wrong_number",
-  "already_joined",
   "already_joined_another_institute",
   "already_joined_our_institute",
   "not_answered",
@@ -130,4 +126,11 @@ const LEAD_STATUS_SELECT_STYLES = {
 
 export function getLeadStatusSelectClass(status) {
   return LEAD_STATUS_SELECT_STYLES[status] ?? "";
+}
+
+export function getCallOutcomeLabel(outcome) {
+  if (!outcome) return "";
+  const match = LEAD_CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome);
+  if (match) return match.label;
+  return String(outcome).replace(/_/g, " ");
 }
