@@ -76,6 +76,13 @@ export function validateDemoClassForm(form) {
   }
 
   const course_name = COURSE_LABELS[courseValue] || courseValue;
+  // Backend requires created_at; set from client (today), not a user-facing field.
+  const now = new Date();
+  const created_at = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  ].join("-");
 
   return {
     errors: {},
@@ -83,6 +90,7 @@ export function validateDemoClassForm(form) {
       student_name,
       student_phonenumber,
       sales_person_name: Number(sales_person_name),
+      created_at,
       demo_date,
       course_name,
       demo_trainer: Number(demo_trainer),

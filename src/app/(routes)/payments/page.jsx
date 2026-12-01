@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSelector } from "react-redux";
 import Select from "react-select";
+import * as XLSX from "xlsx";
 import withPrivateAuth from "@/components/withPrivateAuth";
 
 import axios from "@/axios";
@@ -24,46 +25,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { Loader2, Check, X, ImageIcon, ExternalLink } from "lucide-react";
+import { Loader2, Check, X, ImageIcon, ExternalLink, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { COURSE_LABELS } from "@/constants/leadCourse";
-
-const FILTER_SELECT_STYLES = {
-  control: (base, state) => ({
-    ...base,
-    minHeight: 36,
-    height: 36,
-    fontSize: 14,
-    backgroundColor: "hsl(var(--background))",
-    borderColor: state.isFocused ? "hsl(var(--ring))" : "hsl(var(--input))",
-    boxShadow: state.isFocused ? "0 0 0 2px hsl(var(--ring) / 0.2)" : "none",
-    "&:hover": {
-      borderColor: state.isFocused ? "hsl(var(--ring))" : "hsl(var(--input))",
-    },
-  }),
-  singleValue: (base) => ({ ...base, color: "hsl(var(--foreground))" }),
-  input: (base) => ({ ...base, color: "hsl(var(--foreground))", margin: 0, padding: 0 }),
-  placeholder: (base) => ({ ...base, color: "hsl(var(--muted-foreground))" }),
-  valueContainer: (base) => ({ ...base, paddingTop: 0, paddingBottom: 0 }),
-  indicatorsContainer: (base) => ({ ...base, height: 36 }),
-  clearIndicator: (base) => ({ ...base, color: "hsl(var(--muted-foreground))", padding: 4 }),
-  dropdownIndicator: (base) => ({ ...base, color: "hsl(var(--muted-foreground))", padding: 4 }),
-  indicatorSeparator: (base) => ({ ...base, backgroundColor: "hsl(var(--input))" }),
-  menu: (base) => ({
-    ...base,
-    backgroundColor: "hsl(var(--background))",
-    border: "1px solid hsl(var(--input))",
-    zIndex: 50,
-  }),
-  option: (base, state) => ({
-    ...base,
-    backgroundColor: state.isFocused || state.isSelected
-      ? "hsl(var(--muted))"
-      : "hsl(var(--background))",
-    color: "hsl(var(--foreground))",
-    fontWeight: state.isSelected ? 500 : 400,
-  }),
-};
+import {
+  BATCH_MULTI_SELECT_COMPONENTS,
+  BATCH_MULTI_SELECT_STYLES,
+  FILTER_SELECT_STYLES,
+} from "@/lib/filterSelectStyles";
 
 function formatDate(d) {
   if (!d) return "—";
@@ -144,7 +113,7 @@ function PaymentsPage() {
   const [error, setError] = useState(null);
   const [filterStatus, setFilterStatus] = useState("");
   const [filterSalesPerson, setFilterSalesPerson] = useState(""); // sales_person id
-  const [filterSalesBatch, setFilterSalesBatch] = useState("");
+  const [filterSalesBatchIds, setFilterSalesBatchIds] = useState([]);
   const [mentorBatchQuery, setMentorBatchQuery] = useState("");
   const [mentorBatchDebounce, setMentorBatchDebounce] = useState("");
   const [filterDateRange, setFilterDateRange] = useState("");
@@ -189,8 +158,9 @@ function PaymentsPage() {
   const canFilterByPerson = userRole === "manager" || userRole === "super_admin";
   const { persons } = useSalesPersons({ enabled: canFilterByPerson });
   const { salesBatchDropdown, loading: salesBatchesLoading } = useSalesBatchDropdown();
+  const salesBatchFilterParam = filterSalesBatchIds.join(",");
   const superAdminNeedsBatch =
-    userRole === "super_admin" && !filterSalesBatch && !mentorBatchDebounce;
+    userRole === "super_admin" && !salesBatchFilterParam && !mentorBatchDebounce;
 
   const fetchPayments = useCallback(async () => {
     if (!canView) return;
@@ -202,7 +172,7 @@ function PaymentsPage() {
     const params = new URLSearchParams();
     if (filterStatus) params.set("status", filterStatus);
     if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-    if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+    if (salesBatchFilterParam) params.set("sales_batch", salesBatchFilterParam);
     if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
     if (filterDateRange) params.set("date_range", filterDateRange);
     if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -244,7 +214,7 @@ function PaymentsPage() {
     superAdminNeedsBatch,
     filterStatus,
     filterSalesPerson,
-    filterSalesBatch,
+    salesBatchFilterParam,
     mentorBatchDebounce,
     filterDateRange,
     filterDateFrom,
@@ -263,7 +233,7 @@ function PaymentsPage() {
       params.set("group_by", "sales_batch");
       if (filterStatus) params.set("status", filterStatus);
       if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-      if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+      if (salesBatchFilterParam) params.set("sales_batch", salesBatchFilterParam);
       if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
       if (filterDateRange) params.set("date_range", filterDateRange);
       if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -322,7 +292,7 @@ function PaymentsPage() {
     superAdminNeedsBatch,
     filterStatus,
     filterSalesPerson,
-    filterSalesBatch,
+    salesBatchFilterParam,
     mentorBatchDebounce,
     filterDateRange,
     filterDateFrom,
@@ -565,7 +535,6 @@ function PaymentsPage() {
       const params = new URLSearchParams();
       if (filterStatus) params.set("status", filterStatus);
       if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-      if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
       if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
       if (filterDateRange) params.set("date_range", filterDateRange);
       if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -596,18 +565,17 @@ function PaymentsPage() {
     salesPersonSelectOptions[0];
 
   const salesBatchSelectOptions = useMemo(
-    () => [
-      {
-        value: "",
-        label: salesBatchesLoading ? "Loading sales batches..." : "All sales batches",
-      },
-      ...salesBatchDropdown.map((b) => ({ value: String(b.id), label: b.name })),
-    ],
-    [salesBatchDropdown, salesBatchesLoading]
+    () =>
+      salesBatchDropdown.map((b) => ({
+        value: String(b.id),
+        label: b.name || `Batch ${b.id}`,
+      })),
+    [salesBatchDropdown]
   );
-  const selectedSalesBatchOption =
-    salesBatchSelectOptions.find((o) => o.value === filterSalesBatch) ||
-    salesBatchSelectOptions[0];
+  const selectedSalesBatchOptions = useMemo(
+    () => salesBatchSelectOptions.filter((o) => filterSalesBatchIds.includes(o.value)),
+    [salesBatchSelectOptions, filterSalesBatchIds]
+  );
 
   const getVerifiedAmount = (row) => {
     const keys = [
@@ -635,6 +603,103 @@ function PaymentsPage() {
     if (offered == null || offered === "") return null;
     return 0;
   };
+
+  const exportBatchSummaryExcel = useCallback(() => {
+    if (!summaryRows.length) return;
+    const headers = [
+      "Batch",
+      "Total Payments",
+      "Verified Amount",
+      "Total Due",
+      "Pending",
+      "Verified",
+      "Rejected",
+    ];
+    const dataRows = summaryRows.map((row) => [
+      row.batch_name || "Unassigned",
+      row.total_payments ?? 0,
+      getVerifiedAmount(row),
+      getTotalDueAmount(row),
+      row.pending_count ?? 0,
+      row.verified_count ?? 0,
+      row.rejected_count ?? 0,
+    ]);
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      ["Sales Batch-wise summary"],
+      [],
+      headers,
+      ...dataRows,
+    ]);
+    if (!worksheet["!merges"]) worksheet["!merges"] = [];
+    worksheet["!merges"].push({ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } });
+    worksheet["!cols"] = [
+      { wch: 20 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+    ];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Batch Summary");
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(workbook, `payments-batch-summary-${stamp}.xlsx`);
+  }, [summaryRows]);
+
+  const exportBatchPaymentsExcel = useCallback(() => {
+    if (!batchPayments.length) return;
+    const headers = [
+      "Student",
+      "Sales Person",
+      "Sales Batch",
+      "Amount",
+      "Due",
+      "Date",
+      "Mode",
+      "Status",
+      "Uploaded by",
+    ];
+    const dataRows = batchPayments.map((p) => [
+      p.student_name || "",
+      p.sales_person_name || "Unassigned",
+      p.sales_batch_name || "Unassigned",
+      Number(p.amount) || 0,
+      getStudentDueAmount(p) != null ? getStudentDueAmount(p) : "",
+      p.payment_date || "",
+      PAYMENT_MODE_LABELS[p.payment_mode] || p.payment_mode || "",
+      p.status || "",
+      p.uploaded_by_name || p.created_by_name || "",
+    ]);
+    const title = `${batchPaymentsTitle || "Batch"} payments`;
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      [title],
+      [],
+      headers,
+      ...dataRows,
+    ]);
+    if (!worksheet["!merges"]) worksheet["!merges"] = [];
+    worksheet["!merges"].push({ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } });
+    worksheet["!cols"] = [
+      { wch: 22 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 18 },
+    ];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Payments");
+    const safeBatch = String(batchPaymentsTitle || "batch")
+      .replace(/[^\w\-]+/g, "-")
+      .replace(/-+/g, "-")
+      .slice(0, 40);
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(workbook, `payments-${safeBatch}-${stamp}.xlsx`);
+  }, [batchPayments, batchPaymentsTitle]);
 
   // ... withPrivateAuth handles the initial !user and !canView checks for page access ...
 
@@ -668,16 +733,24 @@ function PaymentsPage() {
                 />
               </div>
             )}
-            <div className="min-w-[220px]">
+            <div className="min-w-[260px]">
               <Select
                 options={salesBatchSelectOptions}
-                value={selectedSalesBatchOption}
-                onChange={(option) => setFilterSalesBatch(option?.value || "")}
+                value={selectedSalesBatchOptions}
+                onChange={(opts) =>
+                  setFilterSalesBatchIds((opts || []).map((o) => o.value))
+                }
+                isMulti
                 isSearchable
                 isClearable
+                closeMenuOnSelect={false}
+                hideSelectedOptions={false}
                 isDisabled={salesBatchesLoading}
-                placeholder="Search sales batch..."
-                styles={FILTER_SELECT_STYLES}
+                placeholder={
+                  salesBatchesLoading ? "Loading sales batches..." : "All sales batches"
+                }
+                components={BATCH_MULTI_SELECT_COMPONENTS}
+                styles={BATCH_MULTI_SELECT_STYLES}
                 aria-label="Filter by sales batch"
               />
             </div>
@@ -727,11 +800,24 @@ function PaymentsPage() {
       </Card>
 
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="shrink-0 border-b px-6 py-4">
-          <p className="text-sm font-medium">Sales Batch-wise summary</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Click a sales batch row to view all payments in that batch.
-          </p>
+        <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b px-6 py-4">
+          <div>
+            <p className="text-sm font-medium">Sales Batch-wise summary</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Click a sales batch row to view all payments in that batch.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-9 shrink-0"
+            onClick={exportBatchSummaryExcel}
+            disabled={summaryLoading || summaryRows.length === 0}
+          >
+            <Download className="h-4 w-4" />
+            Excel sheet download
+          </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           {summaryLoading ? (
@@ -791,7 +877,7 @@ function PaymentsPage() {
             className="relative flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex shrink-0 items-center justify-between border-b bg-muted/30 px-5 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b bg-muted/30 px-5 py-4">
               <div>
                 <h2 id="batch-payments-title" className="text-xl font-semibold tracking-tight">
                   {batchPaymentsTitle} payments
@@ -800,9 +886,22 @@ function PaymentsPage() {
                   Click a payment row for full details and verify/reject.
                 </p>
               </div>
-              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setBatchPaymentsModalOpen(false)} aria-label="Close">
-                <X className="h-5 w-5" />
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9"
+                  onClick={exportBatchPaymentsExcel}
+                  disabled={batchPaymentsLoading || batchPayments.length === 0}
+                >
+                  <Download className="h-4 w-4" />
+                  Excel sheet download
+                </Button>
+                <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setBatchPaymentsModalOpen(false)} aria-label="Close">
+                  <X className="h-5 w-5" />
+                </Button>
+              </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-5">
               {batchPaymentsLoading ? (

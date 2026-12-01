@@ -24,7 +24,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { LeadFormDialog } from "@/components/LeadFormDialog";
 import { Loader2, UserPlus, Pencil, Phone, Search, ChevronDown, ChevronLeft, ChevronRight, Upload, ArrowRightLeft, BarChart3 } from "lucide-react";
-import { LEAD_STATUS_FILTER_OPTIONS, LEAD_STATUS_STYLES } from "@/constants/leadStatus";
+import {
+  LEAD_STATUS_FILTER_OPTIONS,
+  LEAD_STATUS_STYLES,
+  getCallOutcomeLabel,
+} from "@/constants/leadStatus";
 import { getInquirySourceLabel, LEAD_SOURCE_FILTER_OPTIONS } from "@/constants/leadInquirySource";
 import {
   LEAD_COURSE_FILTER_OPTIONS,
@@ -70,14 +74,22 @@ let leadsCache = { key: null, data: null, pagination: null, at: 0 };
 let leadsFetchPromise = null;
 let leadsFetchCacheKey = null;
 const LEADS_CACHE_MS = 5000;
-const LEADS_PAGE_SIZE = 100;
+const LEADS_PAGE_SIZE = 40;
 
 const STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS;
+const HISTORY_STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS.map((o) =>
+  o.value ? { value: o.value, label: `Ever: ${o.label}` } : { value: "", label: "All status history" }
+);
 const SOURCE_OPTIONS = LEAD_SOURCE_FILTER_OPTIONS.filter((o) => o.value);
 const COURSE_OPTIONS = LEAD_COURSE_FILTER_OPTIONS.filter((o) => o.value);
 const IS_RELATED_OPTIONS = LEAD_IS_RELATED_FILTER_OPTIONS;
 const IS_AGENT_OPTIONS = LEAD_IS_AGENT_FILTER_OPTIONS;
 const IS_INTERESTED_OPTIONS = LEAD_IS_INTERESTED_FILTER_OPTIONS;
+const IS_TRANSFERRED_OPTIONS = [
+  { value: "", label: "All transfers" },
+  { value: "true", label: "Transferred" },
+  { value: "false", label: "Not transferred" },
+];
 
 function formatDate(d) {
   const dt = d ? new Date(d) : new Date();
@@ -94,6 +106,102 @@ function formatDateTime(d) {
 
 const FILTER_SELECT_CLASS =
   "h-9 rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function CounselorFilterDropdown({
+  label,
+  allLabel,
+  value,
+  onChange,
+  persons,
+  open,
+  onOpenChange,
+  dropdownRef,
+  search,
+  onSearchChange,
+  minWidth = "min-w-[180px]",
+}) {
+  const selectedPerson = persons.find((p) => String(p.id) === value);
+  const filteredPersons = search.trim()
+    ? persons.filter((p) =>
+        (p.name || "").toLowerCase().includes(search.toLowerCase())
+      )
+    : persons;
+
+  return (
+    <div className={cn("relative", minWidth)} ref={dropdownRef}>
+      <button
+        type="button"
+        onClick={() => onOpenChange(!open)}
+        className={cn(
+          "flex h-9 w-full items-center justify-between gap-2",
+          FILTER_SELECT_CLASS
+        )}
+        aria-label={label}
+        aria-expanded={open}
+      >
+        <span className="truncate text-left">
+          {selectedPerson ? selectedPerson.name : allLabel}
+        </span>
+        <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[220px] rounded-md border border-input bg-white shadow-md dark:bg-slate-900">
+          <div className="p-2 border-b border-input">
+            <Input
+              type="search"
+              placeholder="Search counselor..."
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              className="h-8 text-sm"
+              autoFocus
+            />
+          </div>
+          <ul className="max-h-[240px] overflow-auto py-1">
+            <li>
+              <button
+                type="button"
+                className={cn(
+                  "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                  !value && "bg-slate-100 dark:bg-slate-800 font-medium"
+                )}
+                onClick={() => {
+                  onChange("");
+                  onOpenChange(false);
+                  onSearchChange("");
+                }}
+              >
+                {allLabel}
+              </button>
+            </li>
+            {filteredPersons.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  className={cn(
+                    "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                    value === String(p.id) && "bg-slate-100 dark:bg-slate-800 font-medium"
+                  )}
+                  onClick={() => {
+                    onChange(String(p.id));
+                    onOpenChange(false);
+                    onSearchChange("");
+                  }}
+                >
+                  {p.name}
+                </button>
+              </li>
+            ))}
+            {filteredPersons.length === 0 && (
+              <li className="px-3 py-4 text-center text-sm text-muted-foreground">
+                No match
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function LeadMultiSelectFilter({
   id,
@@ -177,16 +285,25 @@ function LeadsPageInner() {
   const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const isManagerRole = isManager(user?.role);
-  const { persons, refetch: refetchPersons } = useSalesPersons({ enabled: isManagerRole });
+  const { persons: managerPersons, refetch: refetchPersons } = useSalesPersons({
+    enabled: isManagerRole,
+  });
   const { setUpcomingFollowUpsFromLeads } = useFollowUp();
-  const { showSuccessToast, showErrorToast } = useToast();
+  const { showSuccessToast, showErrorToast, showWarningToast } = useToast();
+  const [dropdownPersons, setDropdownPersons] = useState([]);
   const [leads, setLeads] = useState([]);
+  const unreadToastShownForUserRef = useRef(null);
+  // Managers use full persons list; counselors use slim dropdown for "Transfer from"
+  const persons = isManagerRole ? managerPersons : dropdownPersons;
   const [loading, setLoading] = useState(true);
   const [downloadLoading, setDownloadLoading] = useState(false);
   const [error, setError] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingLead, setEditingLead] = useState(null);
   const [filterStatus, setFilterStatus] = useState(() => searchParams.get("status") || "");
+  const [filterHistoryStatus, setFilterHistoryStatus] = useState(
+    () => searchParams.get("history_status") || ""
+  );
   const [filterSources, setFilterSources] = useState(() => parseCsvParam(searchParams.get("source")));
   const [filterCourses, setFilterCourses] = useState(() => parseCsvParam(searchParams.get("course")));
   const [filterIsRelated, setFilterIsRelated] = useState(() => searchParams.get("is_related") || "");
@@ -195,14 +312,27 @@ function LeadsPageInner() {
     () => searchParams.get("is_interested") || "",
   );
   const [filterPerson, setFilterPerson] = useState(() => searchParams.get("person") || "");
+  const [filterIsTransferred, setFilterIsTransferred] = useState(
+    () => searchParams.get("is_transferred") || "",
+  );
+  const [filterTransferredFrom, setFilterTransferredFrom] = useState(
+    () => searchParams.get("transferred_from") || "",
+  );
+  const [filterTransferredTo, setFilterTransferredTo] = useState(
+    () => searchParams.get("transferred_to") || "",
+  );
   const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get("date_to") || "");
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [searchDebounce, setSearchDebounce] = useState(() => searchParams.get("q") || "");
   const [counselorDropdownOpen, setCounselorDropdownOpen] = useState(false);
+  const [transferredFromDropdownOpen, setTransferredFromDropdownOpen] = useState(false);
+  const [transferredToDropdownOpen, setTransferredToDropdownOpen] = useState(false);
   const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false);
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [counselorSearch, setCounselorSearch] = useState("");
+  const [transferredFromSearch, setTransferredFromSearch] = useState("");
+  const [transferredToSearch, setTransferredToSearch] = useState("");
   const [page, setPage] = useState(() => parsePageParam(searchParams.get("page")));
   const [pagination, setPagination] = useState({
     count: 0,
@@ -211,12 +341,14 @@ function LeadsPageInner() {
     total_pages: 0,
   });
   const counselorDropdownRef = useRef(null);
+  const transferredFromDropdownRef = useRef(null);
+  const transferredToDropdownRef = useRef(null);
   const sourceDropdownRef = useRef(null);
   const courseDropdownRef = useRef(null);
   const skipPageResetRef = useRef(true);
   const skipUrlSyncRef = useRef(true);
-
-  const selectedPerson = persons.find((p) => String(p.id) === filterPerson);
+  /** Tracks last query applied from URL so notification clicks refresh filters while on /leads. */
+  const lastAppliedSearchParamsRef = useRef(searchParams.toString());
 
   const getSalesPersonName = useCallback(
     (lead) => {
@@ -226,18 +358,75 @@ function LeadsPageInner() {
     },
     [persons]
   );
-  const filteredPersons = counselorSearch.trim()
-    ? persons.filter(
-        (p) =>
-          (p.name || "").toLowerCase().includes(counselorSearch.toLowerCase()) ||
-          (p.email || "").toLowerCase().includes(counselorSearch.toLowerCase())
-      )
-    : persons;
+
+  useEffect(() => {
+    if (isManagerRole || !user?.id) {
+      setDropdownPersons([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get("/persons/dropdown/");
+        if (!cancelled) {
+          setDropdownPersons(Array.isArray(data) ? data : []);
+        }
+      } catch {
+        if (!cancelled) setDropdownPersons([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isManagerRole, user?.id]);
+
+  // Counselor: toast once per leads-page visit if unread notifications exist
+  useEffect(() => {
+    if (isManagerRole || !user?.id) return;
+    if (unreadToastShownForUserRef.current === user.id) return;
+    unreadToastShownForUserRef.current = user.id;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get("/notifications/unread-count/");
+        const count = Number(data?.unread_count) || 0;
+        if (cancelled || count <= 0) return;
+        showWarningToast(
+          count === 1
+            ? "You have 1 unread notification. Open the bell to review."
+            : `You have ${count} unread notifications. Open the bell to review.`,
+          "top-right",
+          "light"
+        );
+      } catch {
+        /* ignore — leads page still works */
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // showWarningToast is stable enough for this one-shot visit toast
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isManagerRole, user?.id]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (counselorDropdownRef.current && !counselorDropdownRef.current.contains(e.target)) {
         setCounselorDropdownOpen(false);
+      }
+      if (
+        transferredFromDropdownRef.current &&
+        !transferredFromDropdownRef.current.contains(e.target)
+      ) {
+        setTransferredFromDropdownOpen(false);
+      }
+      if (
+        transferredToDropdownRef.current &&
+        !transferredToDropdownRef.current.contains(e.target)
+      ) {
+        setTransferredToDropdownOpen(false);
       }
       if (sourceDropdownRef.current && !sourceDropdownRef.current.contains(e.target)) {
         setSourceDropdownOpen(false);
@@ -252,7 +441,7 @@ function LeadsPageInner() {
 
   const fetchLeads = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
-    const cacheKey = `${filterStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${effectivePage}|${user?.id}`;
 
     if (forceRefresh) {
       leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -296,11 +485,15 @@ function LeadsPageInner() {
         params.set("page", String(effectivePage));
         params.set("page_size", String(LEADS_PAGE_SIZE));
         if (filterStatus) params.set("status", filterStatus);
+        if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
         if (filterSources.length) params.set("source", filterSources.join(","));
         if (filterCourses.length) params.set("course", filterCourses.join(","));
         if (filterIsRelated) params.set("is_related", filterIsRelated);
         if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
         if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
+        if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+        if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+        if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
         if (filterDateFrom) params.set("created_after", filterDateFrom);
         if (filterDateTo) params.set("created_before", filterDateTo);
         if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -331,22 +524,30 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
+    setFilterHistoryStatus("");
     setFilterSources([]);
     setFilterCourses([]);
     setFilterIsRelated("");
     setFilterIsAgent("");
     setFilterIsInterested("");
     setFilterPerson("");
+    setFilterIsTransferred("");
+    setFilterTransferredFrom("");
+    setFilterTransferredTo("");
     setFilterDateFrom("");
     setFilterDateTo("");
     setSearchQuery("");
     setSearchDebounce("");
     setCounselorSearch("");
+    setTransferredFromSearch("");
+    setTransferredToSearch("");
     setCounselorDropdownOpen(false);
+    setTransferredFromDropdownOpen(false);
+    setTransferredToDropdownOpen(false);
     setSourceDropdownOpen(false);
     setCourseDropdownOpen(false);
     setPage(1);
@@ -358,23 +559,55 @@ function LeadsPageInner() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // When already on /leads, notification click only changes query string — sync URL → filter UI/state.
+  useEffect(() => {
+    const key = searchParams.toString();
+    if (key === lastAppliedSearchParamsRef.current) return;
+    lastAppliedSearchParamsRef.current = key;
+
+    skipUrlSyncRef.current = true;
+    skipPageResetRef.current = true;
+
+    setFilterStatus(searchParams.get("status") || "");
+    setFilterHistoryStatus(searchParams.get("history_status") || "");
+    setFilterSources(parseCsvParam(searchParams.get("source")));
+    setFilterCourses(parseCsvParam(searchParams.get("course")));
+    setFilterIsRelated(searchParams.get("is_related") || "");
+    setFilterIsAgent(searchParams.get("is_agent") || "");
+    setFilterIsInterested(searchParams.get("is_interested") || "");
+    setFilterPerson(searchParams.get("person") || "");
+    setFilterIsTransferred(searchParams.get("is_transferred") || "");
+    setFilterTransferredFrom(searchParams.get("transferred_from") || "");
+    setFilterTransferredTo(searchParams.get("transferred_to") || "");
+    setFilterDateFrom(searchParams.get("date_from") || "");
+    setFilterDateTo(searchParams.get("date_to") || "");
+    const q = searchParams.get("q") || "";
+    setSearchQuery(q);
+    setSearchDebounce(q);
+    setPage(parsePageParam(searchParams.get("page")));
+  }, [searchParams]);
+
   useEffect(() => {
     if (skipPageResetRef.current) {
       skipPageResetRef.current = false;
       return;
     }
     setPage(1);
-  }, [filterStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterDateFrom, filterDateTo, searchDebounce]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterDateFrom, filterDateTo, searchDebounce]);
 
   useEffect(() => {
     const params = new URLSearchParams();
     if (filterStatus) params.set("status", filterStatus);
+    if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
     if (filterSources.length) params.set("source", filterSources.join(","));
     if (filterCourses.length) params.set("course", filterCourses.join(","));
     if (filterIsRelated) params.set("is_related", filterIsRelated);
     if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
     if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
     if (isManagerRole && filterPerson) params.set("person", filterPerson);
+    if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+    if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+    if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
@@ -383,20 +616,26 @@ function LeadsPageInner() {
 
     if (skipUrlSyncRef.current) {
       skipUrlSyncRef.current = false;
+      lastAppliedSearchParamsRef.current = searchParams.toString();
       // Keep sidebar restore working when landing via Back (URL already has filters).
       if (qs) saveLeadsFiltersQuery(qs);
       return;
     }
+    lastAppliedSearchParamsRef.current = qs;
     saveLeadsFiltersQuery(qs);
     router.replace(qs ? `/leads?${qs}` : "/leads", { scroll: false });
   }, [
     filterStatus,
+    filterHistoryStatus,
     filterSources,
     filterCourses,
     filterIsRelated,
     filterIsAgent,
     filterIsInterested,
     filterPerson,
+    filterIsTransferred,
+    filterTransferredFrom,
+    filterTransferredTo,
     filterDateFrom,
     filterDateTo,
     searchDebounce,
@@ -435,6 +674,7 @@ function LeadsPageInner() {
     "Source",
     "Course",
     "Status",
+    "Status History",
     "Sales Person",
     "Activity Count",
   ];
@@ -462,11 +702,15 @@ function LeadsPageInner() {
     try {
       const params = new URLSearchParams();
       if (filterStatus) params.set("status", filterStatus);
+      if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
       if (filterSources.length) params.set("source", filterSources.join(","));
       if (filterCourses.length) params.set("course", filterCourses.join(","));
       if (filterIsRelated) params.set("is_related", filterIsRelated);
       if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
       if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
+      if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+      if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+      if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
       params.set("created_after", filterDateFrom);
       params.set("created_before", filterDateTo);
       if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -483,6 +727,7 @@ function LeadsPageInner() {
         Source: getInquirySourceLabel(lead.source) || lead.source || "",
         Course: getLeadCourseLabel(lead.course) || lead.course || "",
         Status: lead.status || "",
+        "Status History": (lead.status_history ?? []).join(" → "),
         "Sales Person": lead.sales_person_name || "",
         "Activity Count": lead.activities_count ?? 0,
       }));
@@ -570,6 +815,18 @@ function LeadsPageInner() {
                 <option key={o.value || "all-status"} value={o.value}>{o.label}</option>
               ))}
             </select>
+            {isManagerRole && (
+              <select
+                value={filterHistoryStatus}
+                onChange={(e) => setFilterHistoryStatus(e.target.value)}
+                className={cn(FILTER_SELECT_CLASS, "min-w-[170px]")}
+                aria-label="Filter by status history"
+              >
+                {HISTORY_STATUS_OPTIONS.map((o) => (
+                  <option key={o.value || "all-history"} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            )}
             <LeadMultiSelectFilter
               id="filter-source"
               label="Filter by inquiry source"
@@ -582,6 +839,8 @@ function LeadsPageInner() {
                 if (open) {
                   setCourseDropdownOpen(false);
                   setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
                 }
               }}
               dropdownRef={sourceDropdownRef}
@@ -600,6 +859,8 @@ function LeadsPageInner() {
                 if (open) {
                   setSourceDropdownOpen(false);
                   setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
                 }
               }}
               dropdownRef={courseDropdownRef}
@@ -641,76 +902,80 @@ function LeadsPageInner() {
               </select>
             )}
             {isManagerRole && (
-              <div className="relative" ref={counselorDropdownRef}>
-                <button
-                  type="button"
-                  onClick={() => setCounselorDropdownOpen((o) => !o)}
-                  className={cn(
-                    "flex h-9 min-w-[180px] items-center justify-between gap-2",
-                    FILTER_SELECT_CLASS
-                  )}
-                >
-                  <span className="truncate text-left">
-                    {selectedPerson ? selectedPerson.name : "All counselors"}
-                  </span>
-                  <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground", counselorDropdownOpen && "rotate-180")} />
-                </button>
-                {counselorDropdownOpen && (
-                  <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[220px] rounded-md border border-input bg-white shadow-md dark:bg-slate-900">
-                    <div className="p-2 border-b border-input">
-                      <Input
-                        type="search"
-                        placeholder="Search counselor..."
-                        value={counselorSearch}
-                        onChange={(e) => setCounselorSearch(e.target.value)}
-                        className="h-8 text-sm"
-                        autoFocus
-                      />
-                    </div>
-                    <ul className="max-h-[240px] overflow-auto py-1">
-                      <li>
-                        <button
-                          type="button"
-                          className={cn(
-                            "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
-                            !filterPerson && "bg-slate-100 dark:bg-slate-800 font-medium"
-                          )}
-                          onClick={() => {
-                            setFilterPerson("");
-                            setCounselorDropdownOpen(false);
-                            setCounselorSearch("");
-                          }}
-                        >
-                          All counselors
-                        </button>
-                      </li>
-                      {filteredPersons.map((p) => (
-                        <li key={p.id}>
-                          <button
-                            type="button"
-                            className={cn(
-                              "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
-                              filterPerson === String(p.id) && "bg-slate-100 dark:bg-slate-800 font-medium"
-                            )}
-                            onClick={() => {
-                              setFilterPerson(String(p.id));
-                              setCounselorDropdownOpen(false);
-                              setCounselorSearch("");
-                            }}
-                          >
-                            {p.name}
-                          </button>
-                        </li>
-                      ))}
-                      {filteredPersons.length === 0 && (
-                        <li className="px-3 py-4 text-center text-sm text-muted-foreground">
-                          No match
-                        </li>
-                      )}
-                    </ul>
-                  </div>
-                )}
-              </div>
+              <CounselorFilterDropdown
+                label="Filter by counselor"
+                allLabel="All counselors"
+                value={filterPerson}
+                onChange={setFilterPerson}
+                persons={persons}
+                open={counselorDropdownOpen}
+                onOpenChange={(open) => {
+                  setCounselorDropdownOpen(open);
+                  if (open) {
+                    setSourceDropdownOpen(false);
+                    setCourseDropdownOpen(false);
+                    setTransferredFromDropdownOpen(false);
+                    setTransferredToDropdownOpen(false);
+                  }
+                }}
+                dropdownRef={counselorDropdownRef}
+                search={counselorSearch}
+                onSearchChange={setCounselorSearch}
+              />
+            )}
+            <select
+              value={filterIsTransferred}
+              onChange={(e) => setFilterIsTransferred(e.target.value)}
+              className={cn(FILTER_SELECT_CLASS, "min-w-[150px]")}
+              aria-label="Filter by transfer status"
+            >
+              {IS_TRANSFERRED_OPTIONS.map((o) => (
+                <option key={o.value || "all-transferred"} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            <CounselorFilterDropdown
+              label="Filter by latest transfer from"
+              allLabel="Transfer from (any)"
+              value={filterTransferredFrom}
+              onChange={setFilterTransferredFrom}
+              persons={persons}
+              open={transferredFromDropdownOpen}
+              onOpenChange={(open) => {
+                setTransferredFromDropdownOpen(open);
+                if (open) {
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }
+              }}
+              dropdownRef={transferredFromDropdownRef}
+              search={transferredFromSearch}
+              onSearchChange={setTransferredFromSearch}
+              minWidth="min-w-[190px]"
+            />
+            {isManagerRole && (
+              <CounselorFilterDropdown
+                label="Filter by latest transfer to"
+                allLabel="Transfer to (any)"
+                value={filterTransferredTo}
+                onChange={setFilterTransferredTo}
+                persons={persons}
+                open={transferredToDropdownOpen}
+                onOpenChange={(open) => {
+                  setTransferredToDropdownOpen(open);
+                  if (open) {
+                    setSourceDropdownOpen(false);
+                    setCourseDropdownOpen(false);
+                    setCounselorDropdownOpen(false);
+                    setTransferredFromDropdownOpen(false);
+                  }
+                }}
+                dropdownRef={transferredToDropdownRef}
+                search={transferredToSearch}
+                onSearchChange={setTransferredToSearch}
+                minWidth="min-w-[180px]"
+              />
             )}
             <input
               type="date"
@@ -761,19 +1026,32 @@ function LeadsPageInner() {
                     )}
                     <TableHead className="min-w-[130px]">Status / Related</TableHead>
                     {isManagerRole && (
+                      <TableHead className="min-w-[220px]">Status history</TableHead>
+                    )}
+                    {isManagerRole && (
                       <TableHead className="min-w-[120px]">At least once interested</TableHead>
                     )}
                     <TableHead className="min-w-[140px]">Course / Source</TableHead>
-                    <TableHead className="min-w-[90px] text-center">Transfers</TableHead>
                     <TableHead className="min-w-[130px]">Next follow-up</TableHead>
                     <TableHead className="min-w-[140px]">Last activity</TableHead>
+                    <TableHead className="min-w-[200px]">Last transfer</TableHead>
                     <TableHead className="w-12 text-right" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {leads.map((lead) => {
-                    const transferCount =
-                      lead.transfer_count > 0 ? lead.transfer_count : lead.is_transferred ? 1 : 0;
+                    const rawTransferHistory = lead.transferred_reason;
+                    const transferHistory = Array.isArray(rawTransferHistory)
+                      ? rawTransferHistory.filter((entry) => entry && typeof entry === "object")
+                      : rawTransferHistory && typeof rawTransferHistory === "object"
+                        ? [rawTransferHistory]
+                        : [];
+                    const latestTransfer = transferHistory.length
+                      ? transferHistory[transferHistory.length - 1]
+                      : null;
+                    const latestTransferLabel = latestTransfer
+                      ? `${latestTransfer.from_sales_person_name || "Unassigned"} → ${latestTransfer.to_sales_person_name || "—"}`
+                      : null;
                     const courseValue = lead.enrolled_student_course || lead.course;
                     const courseLabel = courseValue ? getLeadCourseLabel(courseValue) : null;
                     const sourceLabel = lead.source ? getInquirySourceLabel(lead.source) : null;
@@ -831,6 +1109,29 @@ function LeadsPageInner() {
                       </TableCell>
                       {isManagerRole && (
                         <TableCell>
+                          {lead.status_history?.length ? (
+                            <div className="flex max-w-[260px] flex-wrap items-center gap-1">
+                              {lead.status_history.map((status, index) => (
+                                <span key={`${status}-${index}`} className="flex items-center gap-1">
+                                  {index > 0 && <span className="text-xs text-muted-foreground">→</span>}
+                                  <span
+                                    className={cn(
+                                      "whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium capitalize",
+                                      LEAD_STATUS_STYLES[status] ?? "bg-muted text-muted-foreground"
+                                    )}
+                                  >
+                                    {status.replace(/_/g, " ")}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      )}
+                      {isManagerRole && (
+                        <TableCell>
                           <span
                             className={cn(
                               "rounded-full px-2 py-0.5 text-xs font-medium",
@@ -859,18 +1160,6 @@ function LeadsPageInner() {
                           </div>
                         )}
                       </TableCell>
-                      <TableCell className="text-center">
-                        {transferCount > 0 ? (
-                          <span
-                            className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-100 px-2 text-xs font-medium tabular-nums text-amber-800"
-                            title="Times transferred"
-                          >
-                            {transferCount}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {lead.next_follow_up_at ? (
                           <FollowUpTimer followUpAt={lead.next_follow_up_at} className="text-[11px]" />
@@ -883,12 +1172,50 @@ function LeadsPageInner() {
                           <span className="whitespace-nowrap">
                             {formatDateTime(lead.last_activity_at)}
                           </span>
+                          {lead.last_activity_outcome ? (
+                            <span
+                              className="w-fit max-w-[140px] truncate rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium capitalize text-slate-700"
+                              title={getCallOutcomeLabel(lead.last_activity_outcome)}
+                            >
+                              {getCallOutcomeLabel(lead.last_activity_outcome)}
+                            </span>
+                          ) : null}
                           <span className="text-xs" title="Logged calls and WhatsApp contacts">
                             {(lead.activities_count ?? 0) === 1
                               ? "1 activity"
                               : `${lead.activities_count ?? 0} activities`}
                           </span>
                         </div>
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        {latestTransferLabel ? (
+                          <div
+                            className="flex max-w-[220px] flex-col gap-0.5 rounded-md bg-amber-50 px-2 py-1"
+                            title={
+                              [
+                                latestTransferLabel,
+                                latestTransfer.transferred_at
+                                  ? formatDateTime(latestTransfer.transferred_at)
+                                  : null,
+                                latestTransfer.reason ? `Reason: ${latestTransfer.reason}` : null,
+                                transferHistory.length > 1
+                                  ? `${transferHistory.length} transfers total`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            }
+                          >
+                            <span className="truncate text-xs font-medium text-amber-900">
+                              {latestTransferLabel}
+                            </span>
+                            <span className="truncate text-[11px] text-amber-800/80">
+                              {formatDateTime(latestTransfer.transferred_at)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                       <TableCell
                         className="text-right"

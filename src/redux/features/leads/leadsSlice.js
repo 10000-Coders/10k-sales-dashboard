@@ -96,7 +96,7 @@ export const fetchLeadsForReassign = createAsyncThunk(
   }
 );
 
-/** Move selected leads to another counselor (from_sales_person optional when lead_ids provided). */
+/** Transfer selected leads to another counselor. Course is not part of a transfer. */
 export const bulkReassignLeads = createAsyncThunk(
   "leads/bulkReassignLeads",
   async ({ fromSalesPerson, toSalesPerson, leadIds, reason }, { rejectWithValue }) => {
