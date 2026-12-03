@@ -13,6 +13,7 @@ import { Loader2, User, Phone, Mail, Share2, Calendar, Activity, X, AlertCircle,
 import { inquirySourceOptionsForValue } from "@/constants/leadInquirySource";
 import { LEAD_COURSE_VALUES, LEAD_RELATED_VALUES, normalizeLeadRelatedValue } from "@/constants/leadCourse";
 import { LEAD_STATUS_FORM_OPTIONS, statusRequiresFollowUp } from "@/constants/leadStatus";
+import useToast from "@/hooks/useToast";
 import { getAllStudents, getAllBatchNames } from "@/utils/referrialApis";
 
 const STATUS_OPTIONS = LEAD_STATUS_FORM_OPTIONS;
@@ -56,6 +57,7 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   const isEdit = !!lead;
   const [form, setForm] = useState(initialForm);
   const [submitting, setSubmitting] = useState(false);
+  const { showErrorToast } = useToast();
   const [errors, setErrors] = useState({});
   const [batchOptions, setBatchOptions] = useState([]);
   const [studentOptions, setStudentOptions] = useState([]);
@@ -292,7 +294,8 @@ const validateForm = () => {
         }
         setErrors(normalized);
       } else {
-        setErrors({ submit: data?.detail || "Something went wrong." });
+        const detail = Array.isArray(data?.detail) ? data.detail[0] : data?.detail;
+        showErrorToast(detail || "Something went wrong.");
       }
     } finally {
       setSubmitting(false);

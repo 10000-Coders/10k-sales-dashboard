@@ -1,48 +1,34 @@
 /**
- * Access token only in memory + localStorage.
- * Refresh token is HttpOnly cookie set by the API — never stored in JS.
+ * Access token lives in memory only (never localStorage/sessionStorage).
+ * Refresh token is an HttpOnly cookie set by the API — never stored in JS.
+ * After a page reload the token is gone; the app restores it with a silent
+ * refresh (see withPrivateAuth).
  */
 
-const ACCESS_KEY = "sales_access_token";
+const LEGACY_KEYS = ["sales_access_token", "sales_refresh_token"];
 
 let memoryAccess = "";
 
-function canUseStorage() {
-  return typeof window !== "undefined";
+function purgeLegacyStorage() {
+  if (typeof window === "undefined") return;
+  try {
+    LEGACY_KEYS.forEach((k) => window.localStorage.removeItem(k));
+  } catch (_) {
+    /* ignore */
+  }
 }
 
 /** @deprecated refresh arg ignored — kept for call-site compatibility */
 export function setTokens({ access }) {
   memoryAccess = access || "";
-  if (!canUseStorage()) return;
-  try {
-    if (memoryAccess) window.localStorage.setItem(ACCESS_KEY, memoryAccess);
-    else window.localStorage.removeItem(ACCESS_KEY);
-    // Remove any legacy refresh token left in localStorage
-    window.localStorage.removeItem("sales_refresh_token");
-  } catch (_) {
-    /* ignore quota / private mode */
-  }
+  purgeLegacyStorage();
 }
 
 export function getAccessToken() {
-  if (memoryAccess) return memoryAccess;
-  if (!canUseStorage()) return "";
-  try {
-    memoryAccess = window.localStorage.getItem(ACCESS_KEY) || "";
-  } catch (_) {
-    memoryAccess = "";
-  }
   return memoryAccess;
 }
 
 export function clearTokens() {
   memoryAccess = "";
-  if (!canUseStorage()) return;
-  try {
-    window.localStorage.removeItem(ACCESS_KEY);
-    window.localStorage.removeItem("sales_refresh_token");
-  } catch (_) {
-    /* ignore */
-  }
+  purgeLegacyStorage();
 }
