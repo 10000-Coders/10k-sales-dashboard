@@ -45,6 +45,7 @@ import { cn } from "@/lib/utils";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { saveLeadsFiltersQuery } from "@/lib/leadsFiltersUrl";
+import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
 import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
 
@@ -321,6 +322,9 @@ function LeadsPageInner() {
   const [filterTransferredTo, setFilterTransferredTo] = useState(
     () => searchParams.get("transferred_to") || "",
   );
+  const [filterTransferBatch, setFilterTransferBatch] = useState(
+    () => searchParams.get("transfer_batch") || "",
+  );
   const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get("date_to") || "");
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
@@ -494,6 +498,7 @@ function LeadsPageInner() {
         if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
         if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
         if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+        if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
         if (filterDateFrom) params.set("created_after", filterDateFrom);
         if (filterDateTo) params.set("created_before", filterDateTo);
         if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -524,7 +529,7 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
@@ -579,6 +584,7 @@ function LeadsPageInner() {
     setFilterIsTransferred(searchParams.get("is_transferred") || "");
     setFilterTransferredFrom(searchParams.get("transferred_from") || "");
     setFilterTransferredTo(searchParams.get("transferred_to") || "");
+    setFilterTransferBatch(searchParams.get("transfer_batch") || "");
     setFilterDateFrom(searchParams.get("date_from") || "");
     setFilterDateTo(searchParams.get("date_to") || "");
     const q = searchParams.get("q") || "";
@@ -593,7 +599,7 @@ function LeadsPageInner() {
       return;
     }
     setPage(1);
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterDateFrom, filterDateTo, searchDebounce]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -608,6 +614,7 @@ function LeadsPageInner() {
     if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
     if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
     if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+    if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
@@ -711,6 +718,7 @@ function LeadsPageInner() {
       if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
       if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
       if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+      if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
       params.set("created_after", filterDateFrom);
       params.set("created_before", filterDateTo);
       if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -727,7 +735,7 @@ function LeadsPageInner() {
         Source: getInquirySourceLabel(lead.source) || lead.source || "",
         Course: getLeadCourseLabel(lead.course) || lead.course || "",
         Status: lead.status || "",
-        "Status History": (lead.status_history ?? []).join(" → "),
+        "Status History": uniqueStatusHistory(lead.status_history).join(" → "),
         "Sales Person": lead.sales_person_name || "",
         "Activity Count": lead.activities_count ?? 0,
       }));
@@ -1111,7 +1119,7 @@ function LeadsPageInner() {
                         <TableCell>
                           {lead.status_history?.length ? (
                             <div className="flex max-w-[260px] flex-wrap items-center gap-1">
-                              {lead.status_history.map((status, index) => (
+                              {uniqueStatusHistory(lead.status_history).map((status, index) => (
                                 <span key={`${status}-${index}`} className="flex items-center gap-1">
                                   {index > 0 && <span className="text-xs text-muted-foreground">→</span>}
                                   <span

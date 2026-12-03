@@ -5,6 +5,13 @@ export function hrefForTransferNotification(item) {
   const fromGroups = Array.isArray(payload.from_groups) ? payload.from_groups : [];
   const params = new URLSearchParams();
 
+  // When a transfer_batch id is available, use it as the primary filter.
+  // This shows exactly the leads from this transfer, no overdue leads from earlier transfers.
+  const transferBatch = filters.transfer_batch || payload.transfer_batch || "";
+  if (transferBatch) {
+    params.set("transfer_batch", transferBatch);
+  }
+
   params.set("is_transferred", filters.is_transferred || "true");
 
   const fallbackFromId =

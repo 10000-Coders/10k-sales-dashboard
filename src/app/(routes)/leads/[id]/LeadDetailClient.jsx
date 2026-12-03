@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { getInquirySourceLabel } from "@/constants/leadInquirySource";
@@ -350,7 +351,7 @@ export default function LeadDetailClient() {
           {lead.status_history?.length ? (
             <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <span>Status history:</span>
-              {lead.status_history.map((status, index) => (
+              {uniqueStatusHistory(lead.status_history).map((status, index) => (
                 <span key={`${status}-${index}`} className="flex items-center gap-2">
                   {index > 0 && <span>→</span>}
                   <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium capitalize text-foreground">
