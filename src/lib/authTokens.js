@@ -1,34 +1,38 @@
-/**
- * Access token lives in memory only (never localStorage/sessionStorage).
- * Refresh token is an HttpOnly cookie set by the API — never stored in JS.
- * After a page reload the token is gone; the app restores it with a silent
- * refresh (see withPrivateAuth).
- */
+const ACCESS_KEY = "sales_access_token";
+const LEGACY_KEYS = ["sales_refresh_token"];
 
-const LEGACY_KEYS = ["sales_access_token", "sales_refresh_token"];
-
-let memoryAccess = "";
-
-function purgeLegacyStorage() {
+function purgeLegacy() {
   if (typeof window === "undefined") return;
   try {
     LEGACY_KEYS.forEach((k) => window.localStorage.removeItem(k));
-  } catch (_) {
-    /* ignore */
-  }
+  } catch (_) {}
 }
 
-/** @deprecated refresh arg ignored — kept for call-site compatibility */
 export function setTokens({ access }) {
-  memoryAccess = access || "";
-  purgeLegacyStorage();
+  if (typeof window === "undefined") return;
+  try {
+    if (access) {
+      window.localStorage.setItem(ACCESS_KEY, access);
+    } else {
+      window.localStorage.removeItem(ACCESS_KEY);
+    }
+  } catch (_) {}
+  purgeLegacy();
 }
 
 export function getAccessToken() {
-  return memoryAccess;
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(ACCESS_KEY) || "";
+  } catch (_) {
+    return "";
+  }
 }
 
 export function clearTokens() {
-  memoryAccess = "";
-  purgeLegacyStorage();
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(ACCESS_KEY);
+  } catch (_) {}
+  purgeLegacy();
 }
