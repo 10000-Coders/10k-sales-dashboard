@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { MAX_SELECTED_CAMPAIGNS } from "@/lib/watiConstants";
 
-/** Most campaigns that can be combined at once (backend MAX_SELECTED_CAMPAIGNS). */
-export const MAX_SELECTED_CAMPAIGNS = 100;
+export { MAX_SELECTED_CAMPAIGNS };
 
 const HIDE_TEST_KEY = "wati.hideTestCampaigns";
 const TEST_NAME = /^test/i;

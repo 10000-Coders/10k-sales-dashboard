@@ -32,7 +32,7 @@ import {
   openRecipientDrawer,
   WATI_CAMPAIGNS_PAGE_SIZE,
 } from "@/redux/features/wati/watiSlice";
-import { getRangeForPreset } from "@/lib/dateUtils";
+import { getWatiRangeForPreset } from "@/lib/dateUtils";
 import {
   LEAD_STATUS_FILTER_OPTIONS,
   LEAD_STATUS_STYLES,
@@ -54,6 +54,7 @@ import { cn } from "@/lib/utils";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { saveLeadsFiltersQuery } from "@/lib/leadsFiltersUrl";
+import { WA_RESPONSE_LABELS as WATI_RESPONSE_LABELS, canUseWati } from "@/lib/watiConstants";
 import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
 
@@ -82,9 +83,7 @@ function isManager(role) {
   return role === "manager";
 }
 
-function canCreateWatiCampaign(role) {
-  return role === "manager" || role === "super_admin";
-}
+const canCreateWatiCampaign = canUseWati;
 
 /** Module-level dedup: prevent double leads fetch when React Strict Mode remounts */
 let leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -114,17 +113,14 @@ const WATI_SENT_OPTIONS = [
   { value: "not_sent", label: "WATI not sent" },
 ];
 // Based on the lead's latest campaign — same as the WATI Response column.
+// Values match the backend's WATI_LEAD_RESPONSE_FILTERS.
 const WATI_RESPONSE_OPTIONS = [
   { value: "", label: "All responses" },
-  { value: "responded", label: "Responded" },
-  { value: "not_responded", label: "Not responded" },
-  { value: "failed", label: "Failed" },
+  ...["responded", "not_responded", "failed"].map((value) => ({
+    value,
+    label: WATI_RESPONSE_LABELS[value],
+  })),
 ];
-const WATI_RESPONSE_LABELS = {
-  responded: "Responded",
-  not_responded: "Not responded",
-  failed: "Failed",
-};
 const WATI_RESPONSE_BADGE = {
   responded: "bg-emerald-100 text-emerald-700",
   failed: "bg-red-100 text-red-700",
@@ -747,32 +743,31 @@ function LeadsPageInner() {
   const fetchLeadsRef = useRef(fetchLeads);
   fetchLeadsRef.current = fetchLeads;
 
-  // Managers: every time the Leads page opens / reloads, sync recent WATI campaigns in the
-  // background (same as Refresh on the campaigns page), then quietly reload the rows so the
-  // WATI Campaigns / Response columns show the latest data. Server skips campaigns that are
-  // already syncing or synced in the last minute, so reloads don't pile up work.
+  // Managers: when the Leads page opens, read the WATI campaigns of the last 30 days (no
+  // forced re-sync — the scheduled sync and the campaigns page Refresh keep them fresh).
+  // Campaigns not synced yet are queued by the server; if any are, wait for them and then
+  // quietly reload the rows so the WATI Campaigns / Response columns are complete.
   useEffect(() => {
     if (!canViewWatiChat) return undefined;
     let cancelled = false;
-    const range = getRangeForPreset("last30");
-    const overviewUrl = (refresh) => {
-      const params = new URLSearchParams({
-        page: "1",
-        page_size: String(WATI_CAMPAIGNS_PAGE_SIZE),
-        date_from: range.from,
-        date_to: range.to,
-      });
-      if (refresh) params.set("refresh", "1");
-      return `/wati/campaigns/overview/?${params}`;
-    };
+    // Same range as the campaigns page's "Last 30 days" → shared cache and sync work.
+    const range = getWatiRangeForPreset("last30");
+    const params = new URLSearchParams({
+      page: "1",
+      page_size: String(WATI_CAMPAIGNS_PAGE_SIZE),
+      date_from: range.from,
+      date_to: range.to,
+    });
+    const overviewUrl = `/wati/campaigns/overview/?${params}`;
     (async () => {
       try {
-        let { data } = await axios.get(overviewUrl(true));
+        let { data } = await axios.get(overviewUrl);
+        if (!data?.syncing) return; // nothing new to wait for
         const startedAt = Date.now();
         while (!cancelled && data?.syncing && Date.now() - startedAt < WATI_AUTO_SYNC_MAX_MS) {
           await new Promise((resolve) => setTimeout(resolve, WATI_AUTO_SYNC_POLL_MS));
           if (cancelled) return;
-          ({ data } = await axios.get(overviewUrl(false)));
+          ({ data } = await axios.get(overviewUrl));
         }
         if (!cancelled) await fetchLeadsRef.current(true, undefined, { silent: true });
       } catch {

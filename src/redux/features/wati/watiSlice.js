@@ -1,9 +1,9 @@
 import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
 import axios from "@/axios";
+import { WATI_OVERVIEW_MAX_PAGES } from "@/lib/watiConstants";
 
 /** Backend max page size; fetchOverview pulls every page so the table shows the whole period. */
 export const WATI_CAMPAIGNS_PAGE_SIZE = 100;
-const WATI_OVERVIEW_MAX_PAGES = 10;
 export const WATI_TABLE_PAGE_SIZE = 50;
 
 function rejectPayload(err, fallback) {
@@ -378,9 +378,11 @@ export const fetchLeadChat = createAsyncThunk(
 
 export const fetchWatiTemplates = createAsyncThunk(
   "wati/fetchWatiTemplates",
-  async (_, { rejectWithValue }) => {
+  // `{ refresh: true }` = "Reload templates": the server re-reads WATI (throttled);
+  // otherwise it answers from its shared 1-hour template cache.
+  async ({ refresh = false } = {}, { rejectWithValue }) => {
     try {
-      const { data } = await axios.get(`/wati/templates/`);
+      const { data } = await axios.get(`/wati/templates/${refresh ? "?refresh=1" : ""}`);
       return data;
     } catch (err) {
       return rejectWithValue(rejectPayload(err, "Failed to load templates."));
@@ -407,7 +409,20 @@ export const createOutboundCampaign = createAsyncThunk(
       const { data } = await axios.post(`/wati/outbound-campaigns/`, body);
       return data;
     } catch (err) {
-      return rejectWithValue(rejectPayload(err, "Failed to create campaign."));
+      const payload = rejectPayload(err, "Failed to create campaign.");
+      // No response (network drop / timeout) or a 5xx (incl. gateway timeouts): WATI may
+      // already have sent the messages, so the drawer must not offer a plain retry.
+      if (!err.response || err.response.status >= 500) {
+        return rejectWithValue({
+          ...payload,
+          code: "outcome_unknown",
+          detail:
+            payload.code === "outcome_unknown" && payload.detail
+              ? payload.detail
+              : "The send did not complete normally. It may have been sent — check the campaigns list before trying again.",
+        });
+      }
+      return rejectWithValue(payload);
     }
   }
 );
@@ -450,6 +465,7 @@ const initialState = {
   },
   outbound: {
     templates: [],
+    templatesFetchedAt: null,
     templatesLoading: false,
     templatesError: null,
     createLoading: false,
@@ -642,6 +658,7 @@ const watiSlice = createSlice({
       .addCase(fetchWatiTemplates.fulfilled, (state, action) => {
         state.outbound.templatesLoading = false;
         state.outbound.templates = action.payload?.results || [];
+        state.outbound.templatesFetchedAt = action.payload?.fetched_at || null;
       })
       .addCase(fetchWatiTemplates.rejected, (state, action) => {
         state.outbound.templatesLoading = false;

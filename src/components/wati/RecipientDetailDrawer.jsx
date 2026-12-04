@@ -8,6 +8,8 @@ import { buttonVariants } from "@/components/ui/button";
 import WatiStatusBadge from "@/components/wati/WatiStatusBadge";
 import { TemplateButtons, WhatsAppBody } from "@/components/wati/whatsappBubbleParts";
 import { formatWatiDate, formatWatiDateTime } from "@/lib/watiFormatters";
+import { WATI_LOCALE } from "@/lib/watiConstants";
+import { createSafeObjectUrl, isProxiedMediaUrl } from "@/lib/watiMedia";
 import { cn } from "@/lib/utils";
 
 function resolveTitle({ activity, history, previewName, phone }) {
@@ -16,10 +18,6 @@ function resolveTitle({ activity, history, previewName, phone }) {
   if (previewName && previewName.toLowerCase() !== "unknown") return previewName;
   if (phone && phone !== "—") return `Contact · ${phone}`;
   return "Unmatched contact";
-}
-
-function isProxiedMediaUrl(url) {
-  return typeof url === "string" && url.startsWith("/wati/");
 }
 
 function isImageLike(messageType, mediaUrl) {
@@ -43,6 +41,8 @@ function useResolvedMediaUrl(mediaUrl) {
   );
   const [loading, setLoading] = useState(() => Boolean(mediaUrl && isProxiedMediaUrl(mediaUrl)));
   const [failed, setFailed] = useState(false);
+  // false when the file is not a safe display type: offer it as a download only.
+  const [inline, setInline] = useState(true);
 
   useEffect(() => {
     let objectUrl = "";
@@ -52,6 +52,7 @@ function useResolvedMediaUrl(mediaUrl) {
       setResolved("");
       setLoading(false);
       setFailed(false);
+      setInline(true);
       return undefined;
     }
 
@@ -59,6 +60,7 @@ function useResolvedMediaUrl(mediaUrl) {
       setResolved(mediaUrl);
       setLoading(false);
       setFailed(false);
+      setInline(true);
       return undefined;
     }
 
@@ -79,7 +81,9 @@ function useResolvedMediaUrl(mediaUrl) {
           setResolved("");
           return;
         }
-        objectUrl = URL.createObjectURL(data);
+        const safe = createSafeObjectUrl(data);
+        objectUrl = safe.url;
+        setInline(safe.inline);
         setResolved(objectUrl);
       } catch {
         if (!cancelled) {
@@ -97,7 +101,7 @@ function useResolvedMediaUrl(mediaUrl) {
     };
   }, [mediaUrl]);
 
-  return { resolved, loading, failed };
+  return { resolved, loading, failed, inline };
 }
 
 
@@ -106,7 +110,7 @@ function formatBubbleTime(value) {
   const dt = new Date(value);
   if (Number.isNaN(dt.getTime())) return "";
   return dt
-    .toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true })
+    .toLocaleTimeString(WATI_LOCALE, { hour: "numeric", minute: "2-digit", hour12: true })
     .toLowerCase();
 }
 
@@ -125,7 +129,7 @@ function formatDayChip(value) {
   yesterday.setDate(today.getDate() - 1);
   if (dt.toDateString() === today.toDateString()) return "Today";
   if (dt.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return dt.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+  return dt.toLocaleDateString(WATI_LOCALE, { day: "numeric", month: "long", year: "numeric" });
 }
 
 function StatusTicks({ status }) {
@@ -168,13 +172,20 @@ function splitFooter(body, footer) {
 function MessageBubble({ msg, outbound, showTail }) {
   const mt = String(msg.message_type || "").toLowerCase();
   const mediaUrl = String(msg.media_url || "").trim();
-  const { resolved, loading: mediaLoading, failed: mediaFailed } = useResolvedMediaUrl(mediaUrl);
+  const {
+    resolved,
+    loading: mediaLoading,
+    failed: mediaFailed,
+    inline: mediaInline,
+  } = useResolvedMediaUrl(mediaUrl);
   const hasMedia = Boolean(mediaUrl);
   const isTemplate = mt === "template" || Boolean(msg.template_name);
   const headerMissing = Boolean(msg.header_media_missing);
-  const mediaIsAudio = hasMedia && (mt === "audio" || mt === "voice");
-  const mediaIsVideo = hasMedia && mt === "video";
-  const mediaIsDocument = hasMedia && (mt === "document" || /\.pdf(\?|$)/i.test(mediaUrl));
+  // A file that is not a safe display type is only ever offered as a download.
+  const mediaIsAudio = hasMedia && mediaInline && (mt === "audio" || mt === "voice");
+  const mediaIsVideo = hasMedia && mediaInline && mt === "video";
+  const mediaIsDocument =
+    hasMedia && (!mediaInline || mt === "document" || /\.pdf(\?|$)/i.test(mediaUrl));
   const mediaIsImage =
     hasMedia &&
     !mediaIsAudio &&
@@ -273,12 +284,13 @@ function MessageBubble({ msg, outbound, showTail }) {
             ) : (
               <a
                 href={resolved}
-                target="_blank"
-                rel="noreferrer"
+                {...(mediaInline
+                  ? { target: "_blank", rel: "noreferrer" }
+                  : { download: msg.media_caption || "whatsapp-attachment" })}
                 className="flex items-center gap-2 rounded-[6px] bg-black/[0.05] px-3 py-3 text-[13px] font-medium text-[#111b21] hover:bg-black/[0.08]"
               >
                 <FileText className="h-6 w-6 shrink-0 text-[#e9573f]" />
-                Open attachment
+                {mediaInline ? "Open attachment" : "Download attachment"}
               </a>
             )}
           </div>

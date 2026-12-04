@@ -7,6 +7,7 @@ import withPrivateAuth from "@/components/withPrivateAuth";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ArrowLeft, Download, Loader2, Megaphone, RefreshCw } from "lucide-react";
 import CampaignWorkspaceFilters, {
+  WATI_DATE_PRESETS,
   MAX_SELECTED_CAMPAIGNS,
   MESSAGE_STATUS_FILTER_OPTIONS,
   WA_RESPONSE_FILTER_OPTIONS,
@@ -31,6 +32,7 @@ import {
   openRecipientDrawer,
 } from "@/redux/features/wati/watiSlice";
 import { getWatiRangeForPreset } from "@/lib/dateUtils";
+import { PERIOD_SCOPE, WATI_LOCALE, clampWatiRange } from "@/lib/watiConstants";
 import { useDebounce } from "@/hooks/useDebounce";
 
 const SYNC_POLL_INTERVAL_MS = 15000;
@@ -87,6 +89,32 @@ function metricsFromWatiOverview(overviewMetrics) {
   };
 }
 
+const DEFAULT_PRESET = "last30";
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Period to open with: the address bar's preset / date_from / date_to (coming back from
+ * Responded keeps the period the campaigns were picked in), else Last 30 days.
+ * URL dates win over the preset; the preset label is kept only while it still matches them.
+ */
+function initialPeriodFromUrl(searchParams) {
+  const urlPreset = searchParams?.get("preset") || "";
+  const knownPreset = WATI_DATE_PRESETS.some((p) => p.value === urlPreset) ? urlPreset : "";
+  const from = searchParams?.get("date_from") || "";
+  const to = searchParams?.get("date_to") || "";
+  if (DAY_RE.test(from) && DAY_RE.test(to) && from <= to) {
+    // Old / hand-edited links may carry a longer range: keep its end, trim the start.
+    const range = clampWatiRange(from, to, "to");
+    const presetRange = knownPreset ? getWatiRangeForPreset(knownPreset) : null;
+    const presetMatches =
+      presetRange && presetRange.from === range.from && presetRange.to === range.to;
+    return { preset: presetMatches ? knownPreset : "", from: range.from, to: range.to };
+  }
+  const preset = knownPreset || DEFAULT_PRESET;
+  const range = getWatiRangeForPreset(preset);
+  return { preset, from: range.from, to: range.to };
+}
+
 function formatSyncedAgo(iso) {
   if (!iso) return null;
   const then = new Date(iso).getTime();
@@ -113,15 +141,19 @@ function WatiCampaignsPageInner() {
   const exportError = useSelector((state) => state.wati.responses.exportError);
 
   const campaignFromUrl = searchParams?.get("campaign") || "";
+  const initialCampaign = campaignFromUrl && campaignFromUrl !== "all" ? campaignFromUrl : "";
+  const [initialPeriod] = useState(() => initialPeriodFromUrl(searchParams));
 
   // Comma-separated ids. Empty = none yet (auto-filled from the period once overview loads).
-  const [selectedCampaign, setSelectedCampaign] = useState(
-    campaignFromUrl && campaignFromUrl !== "all" ? campaignFromUrl : ""
-  );
-  const [preset, setPreset] = useState("last30");
-  const initialRange = getWatiRangeForPreset("last30");
-  const [dateFrom, setDateFrom] = useState(initialRange.from);
-  const [dateTo, setDateTo] = useState(initialRange.to);
+  const [selectedCampaign, setSelectedCampaign] = useState(initialCampaign);
+  // Ids written to the address bar ("" = every campaign in the period is selected).
+  const [urlCampaign, setUrlCampaign] = useState(initialCampaign);
+  // Opened with campaigns in the address bar (e.g. back from Responded): keep that
+  // selection when the period loads instead of re-ticking every campaign.
+  const restoreSelectionRef = useRef(Boolean(initialCampaign));
+  const [preset, setPreset] = useState(initialPeriod.preset);
+  const [dateFrom, setDateFrom] = useState(initialPeriod.from);
+  const [dateTo, setDateTo] = useState(initialPeriod.to);
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [messageStatus, setMessageStatus] = useState("");
@@ -182,9 +214,29 @@ function WatiCampaignsPageInner() {
     const fromUrl = searchParams?.get("campaign");
     if (fromUrl == null) return;
     const normalized = fromUrl === "all" ? "" : fromUrl;
+    // Keep the address-bar writer in step, or its next write would restore the old ids.
+    setUrlCampaign(normalized);
     if (normalized !== selectedCampaign) setSelectedCampaign(normalized);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // Single writer for the address bar: selected campaigns + period. Going to Responded and
+  // back (or reloading) then reopens the same campaigns and dates. Reads the live URL, not
+  // `searchParams`, so an outside navigation is never overwritten with stale values.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const q = new URLSearchParams(window.location.search);
+    const before = q.toString();
+    if (urlCampaign) q.set("campaign", urlCampaign);
+    else q.delete("campaign");
+    if (preset) q.set("preset", preset);
+    else q.delete("preset");
+    q.set("date_from", dateFrom);
+    q.set("date_to", dateTo);
+    const qs = q.toString();
+    if (qs === before) return;
+    router.replace(`/wati/campaigns?${qs}`, { scroll: false });
+  }, [router, urlCampaign, preset, dateFrom, dateTo]);
 
   // Debounced search applies automatically
   useEffect(() => {
@@ -230,7 +282,7 @@ function WatiCampaignsPageInner() {
       fetchRecipients({
         // All selected: send the period, not every id (keeps the URL short).
         broadcastId: isAll ? "" : selectedCampaign,
-        scope: isAll ? "period" : "",
+        scope: isAll ? PERIOD_SCOPE : "",
         search: appliedSearch,
         message_status: messageStatus,
         wa_response: waResponse,
@@ -301,19 +353,6 @@ function WatiCampaignsPageInner() {
   const showSyncing = Boolean(overviewSyncing && overviewPollEnabled && !pollExpired);
   const lastSyncedAt = isAll ? overview.data?.last_synced_at : detail.data?.synced_at;
 
-  const syncCampaignUrl = useCallback(
-    (campaignId) => {
-      const q = new URLSearchParams(searchParams?.toString() || "");
-      q.delete("tab");
-      q.delete("outbound");
-      if (!campaignId || campaignId === "all") q.delete("campaign");
-      else q.set("campaign", campaignId);
-      const qs = q.toString();
-      router.replace(qs ? `/wati/campaigns?${qs}` : "/wati/campaigns");
-    },
-    [router, searchParams]
-  );
-
   // When the period loads or the date range changes, tick every campaign in that period.
   // Wait for the overview of *this* range: right after a period change the store still holds
   // the previous period's rows, and acting on them kept the old campaigns selected.
@@ -322,17 +361,30 @@ function WatiCampaignsPageInner() {
     if (overview.loading || overview.error || overview.range !== rangeKey) return;
     if (selectionRange === rangeKey) return;
     setSelectionRange(rangeKey);
+    let nextIds = periodCampaignIds;
+    if (restoreSelectionRef.current) {
+      // First load after opening with campaigns in the address bar (back from Responded,
+      // reload): keep the ones in this period. None left → fall back to every campaign.
+      restoreSelectionRef.current = false;
+      const kept = selectedCampaignIds.filter((id) => periodCampaignIds.includes(id));
+      if (kept.length) nextIds = kept;
+    }
+    const next = nextIds.join(",");
+    const nextIsAll =
+      periodCampaignIds.length > 0 &&
+      nextIds.length === periodCampaignIds.length &&
+      periodCampaignIds.every((id) => nextIds.includes(id));
+    // Every campaign in the period is selected: no ids in the address bar.
+    setUrlCampaign(nextIsAll ? "" : next);
     // An empty period clears the selection ("No campaigns in this period").
-    const next = periodCampaignIds.join(",");
     if (next === selectedCampaign) return;
     setSelectedCampaign(next);
     setRecipientsPage(1);
     dispatch(closeRecipientDrawer());
-    // Every campaign in the period is selected: no ids in the address bar.
-    syncCampaignUrl("");
   }, [
     dispatch,
     periodCampaignIds,
+    selectedCampaignIds,
     dateFrom,
     dateTo,
     overview.loading,
@@ -340,7 +392,6 @@ function WatiCampaignsPageInner() {
     overview.range,
     selectionRange,
     selectedCampaign,
-    syncCampaignUrl,
   ]);
 
   const handleRefresh = useCallback(async () => {
@@ -444,9 +495,9 @@ function WatiCampaignsPageInner() {
       }
       dispatch(closeRecipientDrawer());
       // All selected → no ids in the address bar (it is also sent as Referer on API calls).
-      syncCampaignUrl(nextIsAll ? "" : next);
+      setUrlCampaign(nextIsAll ? "" : next);
     },
-    [dispatch, syncCampaignUrl, isAll, isNone, periodCampaignIds]
+    [dispatch, isAll, isNone, periodCampaignIds]
   );
 
   const handlePresetChange = useCallback((value) => {
@@ -457,14 +508,15 @@ function WatiCampaignsPageInner() {
     setRecipientsPage(1);
   }, []);
 
-  // Custom range: ignore a cleared input, and keep from <= to (moving one end past the
-  // other drags the other end along instead of asking WATI for an empty, inverted range).
+  // Custom range: ignore a cleared input, keep from <= to, and keep the range within
+  // WATI_MAX_RANGE_DAYS — the edited end wins and the other end is dragged along.
   const handleDateFromChange = useCallback(
     (value) => {
       if (!value) return;
+      const next = clampWatiRange(value, dateTo, "from");
       setPreset("");
-      setDateFrom(value);
-      if (dateTo && value > dateTo) setDateTo(value);
+      setDateFrom(next.from);
+      setDateTo(next.to);
       setRecipientsPage(1);
     },
     [dateTo]
@@ -473,9 +525,10 @@ function WatiCampaignsPageInner() {
   const handleDateToChange = useCallback(
     (value) => {
       if (!value) return;
+      const next = clampWatiRange(dateFrom, value, "to");
       setPreset("");
-      setDateTo(value);
-      if (dateFrom && value < dateFrom) setDateFrom(value);
+      setDateFrom(next.from);
+      setDateTo(next.to);
       setRecipientsPage(1);
     },
     [dateFrom]
@@ -711,7 +764,7 @@ function WatiCampaignsPageInner() {
       const q = new URLSearchParams();
       if (isAll || (!selectedCampaignIds.length && !campaign)) {
         if (!periodCampaignIds.length) return;
-        q.set("scope", "period");
+        q.set("scope", PERIOD_SCOPE);
         if (campaign) q.set("only", campaign);
       } else {
         const ids = selectedCampaignIds.length ? selectedCampaignIds : [campaign];
@@ -720,7 +773,8 @@ function WatiCampaignsPageInner() {
       }
       if (followUp) q.set("follow_up", followUp);
       if (sourceFilterParam) q.set("source", sourceFilterParam);
-      if (preset) q.set("preset", preset);
+      // Custom range has no preset here; Responded calls it "custom".
+      q.set("preset", preset || "custom");
       if (dateFrom) q.set("date_from", dateFrom);
       if (dateTo) q.set("date_to", dateTo);
       router.push(`/wati/campaigns/responded?${q}`);
@@ -734,7 +788,7 @@ function WatiCampaignsPageInner() {
     dispatch(
       exportRecipients({
         ids: isAll ? [] : selectedCampaignIds,
-        scope: isAll ? "period" : "",
+        scope: isAll ? PERIOD_SCOPE : "",
         search: appliedSearch,
         message_status: messageStatus,
         wa_response: waResponse,
@@ -1101,7 +1155,7 @@ function WatiCampaignsPageInner() {
 
 function formatWatiCount(value) {
   const n = Number(value);
-  return Number.isFinite(n) ? n.toLocaleString("en-IN") : "…";
+  return Number.isFinite(n) ? n.toLocaleString(WATI_LOCALE) : "…";
 }
 
 /** "28 of 30 campaigns up to date · last sync 10:42 · 2 partial" */

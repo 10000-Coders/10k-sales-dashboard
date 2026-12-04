@@ -32,27 +32,22 @@ import {
   openRecipientDrawer,
 } from "@/redux/features/wati/watiSlice";
 import { formatWatiNumber } from "@/lib/watiFormatters";
+import {
+  PERIOD_SCOPE,
+  WATI_MAX_RANGE_DAYS,
+  clampWatiRange,
+  watiDayKey,
+} from "@/lib/watiConstants";
+import { todayStr } from "@/lib/dateUtils";
 import { getWatiRangeForPreset } from "@/lib/dateUtils";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
 const NONE_ONLY = "none";
-const PERIOD_SCOPE = "period";
 
-// WATI stores a campaign's created time as IST wall-clock labelled UTC, so its date filter
-// (used by the WATI tiles and the main campaigns table) runs 5h30m ahead of IST: a campaign
-// sent on 30 Oct after 18:30 IST counts under 31 Oct. Bucket campaigns the same way so this
-// page holds the same campaigns (and reply totals) as the main page.
-const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
-
-function watiDayKey(iso) {
-  if (!iso) return "";
-  // Real instant (the API may send +00:00 or +05:30) → IST wall time → WATI's day.
-  const ms = Date.parse(String(iso));
-  if (Number.isNaN(ms)) return String(iso).slice(0, 10);
-  return new Date(ms + IST_OFFSET_MS * 2).toISOString().slice(0, 10);
-}
-
+// The API returns campaign created times as real instants, and the backend buckets
+// campaigns by the WATI account's calendar day (the same day WATI's dashboard shows).
+// watiDayKey buckets the same way, independent of the viewer's browser timezone.
 function inDateRange(createdAt, dateFrom, dateTo) {
   const day = watiDayKey(createdAt);
   if (!day) return true; // unknown date stays visible until metadata loads
@@ -91,6 +86,8 @@ function useFilters() {
     }
     const preset = get("preset") || "last30";
     const fallback = getWatiRangeForPreset(preset === "custom" ? "last30" : preset);
+    // Old / hand-edited links may carry a longer range: keep its end, trim the start.
+    const urlRange = clampWatiRange(get("date_from") || fallback.from, get("date_to") || fallback.to, "to");
     return {
       ids,
       // "period" = every campaign in date_from..date_to (no ids in the URL); the page loads
@@ -101,8 +98,8 @@ function useFilters() {
       source: get("source") || "",
       replyChoice: get("reply_choice") || "",
       preset,
-      dateFrom: get("date_from") || fallback.from,
-      dateTo: get("date_to") || fallback.to,
+      dateFrom: urlRange.from,
+      dateTo: urlRange.to,
       page: Math.max(Number(get("page")) || 1, 1),
       ordering: get("ordering") || "-last_activity",
     };
@@ -224,10 +221,17 @@ function RespondedLeadsInner() {
   // Campaign-sum replies — matches the main campaigns page Replied tile.
   const respondedCount = data?.responded_vs_not?.responded ?? null;
   const uniqueResponded = data?.unique_responded ?? data?.per_campaign?.unique?.responded ?? null;
-  const backHref =
-    f.scope === PERIOD_SCOPE
-      ? "/wati/campaigns"
-      : `/wati/campaigns?campaign=${encodeURIComponent(f.ids.join(","))}`;
+  // Back to the campaigns page with the same campaigns and period it was opened from
+  // (no ids = every campaign in the period).
+  const backHref = useMemo(() => {
+    const q = new URLSearchParams();
+    if (f.scope !== PERIOD_SCOPE && f.ids.length) q.set("campaign", f.ids.join(","));
+    if (f.preset) q.set("preset", f.preset);
+    if (f.dateFrom) q.set("date_from", f.dateFrom);
+    if (f.dateTo) q.set("date_to", f.dateTo);
+    const qs = q.toString();
+    return qs ? `/wati/campaigns?${qs}` : "/wati/campaigns";
+  }, [f.scope, f.ids, f.preset, f.dateFrom, f.dateTo]);
 
   // Remember name + created_at for the full URL selection (survives date / subset narrowing).
   const campaignMetaRef = useRef({});
@@ -373,22 +377,21 @@ function RespondedLeadsInner() {
   const shownFrom = f.dateFrom;
   const shownTo = f.dateTo;
   const shownPreset = f.preset;
+  // Keep from <= to and the range within WATI_MAX_RANGE_DAYS (the edited end wins).
   const handleDateFromChange = useCallback(
-    (value) =>
-      changePeriod({
-        preset: "custom",
-        dateFrom: value,
-        dateTo: value && shownTo && value > shownTo ? value : shownTo,
-      }),
+    (value) => {
+      if (!value) return;
+      const next = clampWatiRange(value, shownTo, "from");
+      changePeriod({ preset: "custom", dateFrom: next.from, dateTo: next.to });
+    },
     [changePeriod, shownTo]
   );
   const handleDateToChange = useCallback(
-    (value) =>
-      changePeriod({
-        preset: "custom",
-        dateFrom: value && shownFrom && value < shownFrom ? value : shownFrom,
-        dateTo: value,
-      }),
+    (value) => {
+      if (!value) return;
+      const next = clampWatiRange(shownFrom, value, "to");
+      changePeriod({ preset: "custom", dateFrom: next.from, dateTo: next.to });
+    },
     [changePeriod, shownFrom]
   );
 
@@ -583,11 +586,14 @@ function RespondedLeadsInner() {
             </div>
           </div>
           <div className="space-y-1.5">
-            <span className="block text-xs text-muted-foreground">Custom range</span>
+            <span className="block text-xs text-muted-foreground">
+              Custom range (up to {WATI_MAX_RANGE_DAYS} days)
+            </span>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 type="date"
                 value={shownFrom}
+                max={todayStr()}
                 onChange={(e) => handleDateFromChange(e.target.value)}
                 className="h-9 w-auto"
                 aria-label="Start date"
@@ -596,6 +602,7 @@ function RespondedLeadsInner() {
               <Input
                 type="date"
                 value={shownTo}
+                max={todayStr()}
                 onChange={(e) => handleDateToChange(e.target.value)}
                 className="h-9 w-auto"
                 aria-label="End date"

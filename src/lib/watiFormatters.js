@@ -1,9 +1,11 @@
-/** Format WATI timestamps for display (en-IN). */
+import { WATI_LOCALE } from "@/lib/watiConstants";
+
+/** Format WATI timestamps for display (WATI_LOCALE, default en-IN). */
 export function formatWatiDateTime(value) {
   if (!value) return "—";
   const dt = new Date(value);
   if (Number.isNaN(dt.getTime())) return String(value);
-  return dt.toLocaleString("en-IN", {
+  return dt.toLocaleString(WATI_LOCALE, {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -16,7 +18,7 @@ export function formatWatiDate(value) {
   if (!value) return "—";
   const dt = new Date(value);
   if (Number.isNaN(dt.getTime())) return String(value);
-  return dt.toLocaleDateString("en-IN", {
+  return dt.toLocaleDateString(WATI_LOCALE, {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -25,7 +27,7 @@ export function formatWatiDate(value) {
 
 export function formatWatiNumber(n) {
   if (n == null || Number.isNaN(Number(n))) return "0";
-  return Number(n).toLocaleString("en-IN");
+  return Number(n).toLocaleString(WATI_LOCALE);
 }
 
 /** Badge tone for message / campaign status. */

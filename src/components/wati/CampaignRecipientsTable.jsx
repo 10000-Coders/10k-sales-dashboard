@@ -15,6 +15,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, XCircle } from "lucide-react"
 import { cn } from "@/lib/utils";
 import { getInquirySourceLabel } from "@/constants/leadInquirySource";
 import { formatWatiDateTime } from "@/lib/watiFormatters";
+import { WA_RESPONSE_LABELS } from "@/lib/watiConstants";
 
 /** WA delivery funnel colors from product mock (Sent / Delivered / Read / Replied / Failed). */
 const WA_DELIVERY = {
@@ -165,10 +166,10 @@ function DeliveryStatus({ row }) {
 }
 
 const RESPONSE_BADGES = {
-  responded: { label: "Responded", className: "border-emerald-600/25 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400" },
-  not_responded: { label: "Not responded", className: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400" },
-  failed: { label: "Failed", className: "border-destructive/25 bg-destructive/10 text-destructive" },
-  not_delivered: { label: "Not delivered", className: "border-border bg-muted/60 text-muted-foreground" },
+  responded: { label: WA_RESPONSE_LABELS.responded, className: "border-emerald-600/25 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400" },
+  not_responded: { label: WA_RESPONSE_LABELS.not_responded, className: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400" },
+  failed: { label: WA_RESPONSE_LABELS.failed, className: "border-destructive/25 bg-destructive/10 text-destructive" },
+  not_delivered: { label: WA_RESPONSE_LABELS.not_delivered, className: "border-border bg-muted/60 text-muted-foreground" },
 };
 
 /**

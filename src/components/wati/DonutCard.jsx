@@ -17,15 +17,6 @@ function pct(part, total) {
   return Math.round((Number(part) / Number(total)) * 1000) / 10;
 }
 
-export function buildSeries(defs, values) {
-  return defs.map((d) => ({
-    ...d,
-    name: d.label,
-    value: Number(values?.[d.key]) || 0,
-    fill: `var(--color-${d.key})`,
-  }));
-}
-
 export function buildChartConfig(defs) {
   const config = { value: { label: "Count" } };
   for (const d of defs) {

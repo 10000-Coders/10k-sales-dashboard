@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { LEAD_SOURCE_FILTER_OPTIONS } from "@/constants/leadInquirySource";
+import { TEXT_REPLY_OPTION, WATI_MAX_RANGE_DAYS, WA_RESPONSE_LABELS } from "@/lib/watiConstants";
+import { todayStr } from "@/lib/dateUtils";
 import CampaignPickerDropdown, {
   MAX_SELECTED_CAMPAIGNS,
 } from "@/components/wati/CampaignPickerDropdown";
@@ -21,8 +23,6 @@ export const WATI_DATE_PRESETS = [
   { value: "last30", label: "Last 30 days" },
   { value: "this_month", label: "This month" },
 ];
-
-export const ALL_CAMPAIGN_OPTION = { value: "all", label: "All campaigns" };
 
 /**
  * Message status (inclusive match): Sent = every recipient the message was sent to
@@ -40,14 +40,12 @@ export const MESSAGE_STATUS_FILTER_OPTIONS = [
 /** WA response buckets (one per recipient) — match the Response donut + table badge. */
 export const WA_RESPONSE_FILTER_OPTIONS = [
   { value: "", label: "All responses" },
-  { value: "responded", label: "Responded" },
-  { value: "not_responded", label: "Not responded" },
+  { value: "responded", label: WA_RESPONSE_LABELS.responded },
+  { value: "not_responded", label: WA_RESPONSE_LABELS.not_responded },
 ];
 
 // WA status filter value for "typed a message" (backend TEXT_REPLY_OPTION).
-export const TEXT_REPLY_OPTION = "__text__";
-
-export const ALL_CAMPAIGNS_STATUS_FILTER_OPTIONS = MESSAGE_STATUS_FILTER_OPTIONS;
+export { TEXT_REPLY_OPTION };
 
 /** Same control look as the Leads page filters (src/app/(routes)/leads/page.jsx). */
 const FILTER_SELECT_CLASS =
@@ -343,7 +341,7 @@ export default function CampaignWorkspaceFilters({
           className="w-full sm:w-[300px]"
         />
         <div className="space-y-1.5">
-          <span className="block text-xs text-muted-foreground">Period</span>
+          <span className="block text-xs text-muted-foreground"></span>
           <div
             className="flex flex-wrap items-center gap-2"
             role="tablist"
@@ -369,11 +367,13 @@ export default function CampaignWorkspaceFilters({
           </div>
         </div>
         <div className="space-y-1.5">
-          <span className="block text-xs text-muted-foreground">Custom range</span>
+          <span className="block text-xs text-muted-foreground">
+          </span>
           <div className="flex flex-wrap items-center gap-2">
             <Input
               type="date"
               value={dateFrom}
+              max={todayStr()}
               onChange={(e) => onDateFromChange?.(e.target.value)}
               className="h-9 w-auto"
               aria-label="Start date"
@@ -382,6 +382,7 @@ export default function CampaignWorkspaceFilters({
             <Input
               type="date"
               value={dateTo}
+              max={todayStr()}
               onChange={(e) => onDateToChange?.(e.target.value)}
               className="h-9 w-auto"
               aria-label="End date"

@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@headlessui/react";
 import { useDispatch, useSelector } from "react-redux";
 import { useRouter } from "next/navigation";
-import { Loader2, X, Megaphone, Check, ImageOff, FileText } from "lucide-react";
+import { Loader2, X, Megaphone, Check, ImageOff, FileText, RefreshCw } from "lucide-react";
 import axios from "@/axios";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { CAMPAIGN_NAME_MIN_LENGTH } from "@/lib/watiConstants";
+import { createSafeObjectUrl, isProxiedMediaUrl } from "@/lib/watiMedia";
 import { TemplateButtons, WhatsAppBody } from "@/components/wati/whatsappBubbleParts";
 import useToast from "@/hooks/useToast";
 import {
@@ -65,14 +67,28 @@ function isCleanCampaignName(value) {
   if (!trimmed) return false;
   if (trimmed !== value.trim()) return false;
   if (/\s{2,}/.test(trimmed)) return false;
-  return trimmed.length >= 3;
+  return trimmed.length >= CAMPAIGN_NAME_MIN_LENGTH;
 }
 
-function isProxiedMediaUrl(url) {
-  return typeof url === "string" && url.startsWith("/wati/");
+/** "updated 12 min ago" for the cached template list (null when unknown). */
+function templatesAgeLabel(fetchedAt) {
+  const t = fetchedAt ? new Date(fetchedAt).getTime() : NaN;
+  if (!Number.isFinite(t)) return null;
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return "updated just now";
+  if (mins < 60) return `updated ${mins} min ago`;
+  return `updated ${Math.round(mins / 60)} h ago`;
 }
 
-/** Resolve public https URLs directly; JWT-proxy relative /wati/... URLs via blob. */
+/** Unique id for one send attempt (backend `client_request_id`, makes a retry a no-op). */
+function newSendRequestId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Resolve public https URLs directly; JWT-proxy relative /wati/... URLs via a safe blob. */
 function useTemplateHeaderMedia(template) {
   const mediaUrl =
     template?.header_media_available && template?.header_media_url
@@ -84,6 +100,8 @@ function useTemplateHeaderMedia(template) {
   );
   const [loading, setLoading] = useState(() => Boolean(mediaUrl && isProxiedMediaUrl(mediaUrl)));
   const [failed, setFailed] = useState(false);
+  // false when the file is not a safe display type: offer it as a download only.
+  const [inline, setInline] = useState(true);
 
   useEffect(() => {
     let objectUrl = "";
@@ -93,6 +111,7 @@ function useTemplateHeaderMedia(template) {
       setResolved("");
       setLoading(false);
       setFailed(false);
+      setInline(true);
       return undefined;
     }
 
@@ -100,6 +119,7 @@ function useTemplateHeaderMedia(template) {
       setResolved(mediaUrl);
       setLoading(false);
       setFailed(false);
+      setInline(true);
       return undefined;
     }
 
@@ -125,7 +145,9 @@ function useTemplateHeaderMedia(template) {
           setResolved("");
           return;
         }
-        objectUrl = URL.createObjectURL(response.data);
+        const safe = createSafeObjectUrl(response.data);
+        objectUrl = safe.url;
+        setInline(safe.inline);
         setResolved(objectUrl);
       } catch {
         if (!cancelled) {
@@ -143,11 +165,18 @@ function useTemplateHeaderMedia(template) {
     };
   }, [mediaUrl]);
 
-  return { resolved, loading, failed, headerType, wantsMedia: Boolean(mediaUrl) || ["IMAGE", "VIDEO", "DOCUMENT"].includes(headerType) };
+  return {
+    resolved,
+    loading,
+    failed,
+    inline,
+    headerType,
+    wantsMedia: Boolean(mediaUrl) || ["IMAGE", "VIDEO", "DOCUMENT"].includes(headerType),
+  };
 }
 
 function TemplatePreviewCard({ template, scrollable = false }) {
-  const { resolved, loading, failed, headerType, wantsMedia } = useTemplateHeaderMedia(template);
+  const { resolved, loading, failed, inline, headerType, wantsMedia } = useTemplateHeaderMedia(template);
 
   if (!template) {
     return (
@@ -188,17 +217,18 @@ function TemplatePreviewCard({ template, scrollable = false }) {
                   <ImageOff className="h-5 w-5" />
                   <span>Header image unavailable for this template</span>
                 </div>
-              ) : headerType === "VIDEO" ? (
+              ) : headerType === "VIDEO" && inline ? (
                 <video src={resolved} controls className="block max-h-[340px] w-full bg-black object-contain" />
-              ) : headerType === "DOCUMENT" ? (
+              ) : headerType === "DOCUMENT" || !inline ? (
                 <a
                   href={resolved}
-                  target="_blank"
-                  rel="noreferrer"
+                  {...(inline
+                    ? { target: "_blank", rel: "noreferrer" }
+                    : { download: template.name ? `${template.name}-header` : "template-header" })}
                   className="flex items-center gap-2 bg-black/[0.05] px-3 py-3 text-[13px] font-medium text-[#111b21] hover:bg-black/[0.08]"
                 >
                   <FileText className="h-6 w-6 shrink-0 text-[#e9573f]" />
-                  Open header document
+                  {inline ? "Open header document" : "Download header file"}
                 </a>
               ) : (
                 // IMAGE (or unknown media type with a resolved binary) — only this template's URL
@@ -244,7 +274,7 @@ export default function CreateCampaignDrawer({
 }) {
   const dispatch = useDispatch();
   const router = useRouter();
-  const { showSuccessToast, showErrorToast } = useToast();
+  const { showSuccessToast, showErrorToast, showWarningToast } = useToast();
   const outbound = useSelector((state) => state.wati.outbound);
 
   const [step, setStep] = useState(1);
@@ -255,6 +285,10 @@ export default function CreateCampaignDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [estimate, setEstimate] = useState(null);
   const [estimating, setEstimating] = useState(false);
+  // Set when a send may already have gone out (timeout / 5xx / already in progress):
+  // the Send button stays locked so the campaign cannot be sent twice.
+  const [sendLockedReason, setSendLockedReason] = useState("");
+  const sendRequestIdRef = useRef("");
 
   const leadIds = useMemo(() => selectedLeads.map((l) => l.id), [selectedLeads]);
   const recipientCount = audience ? Number(audience.count) || 0 : leadIds.length;
@@ -278,6 +312,9 @@ export default function CreateCampaignDrawer({
     setScheduledAtLocal("");
     setSubmitting(false);
     setEstimate(null);
+    setSendLockedReason("");
+    // One id per opening of the wizard: a repeated submit of this send is a no-op server-side.
+    sendRequestIdRef.current = newSendRequestId();
     // Every approved WATI template (no campaign-type filter any more).
     dispatch(fetchWatiTemplates());
     // Audience is captured when the wizard opens; it must not reset the form mid-flow.
@@ -300,7 +337,8 @@ export default function CreateCampaignDrawer({
     setParamMapping(next);
   }, [selectedTemplate]);
 
-  const canSend = nameValid && contentValid && recipientCount > 0 && !submitting;
+  const canSend =
+    nameValid && contentValid && recipientCount > 0 && !submitting && !sendLockedReason;
 
   const runEstimate = async () => {
     if (!recipientCount) return;
@@ -342,6 +380,7 @@ export default function CreateCampaignDrawer({
       }
       const campaign = await dispatch(
         createOutboundCampaign({
+          client_request_id: sendRequestIdRef.current,
           broadcast_name: broadcastName.trim(),
           template_name: templateName,
           template_id: selectedTemplate?.id || "",
@@ -350,11 +389,20 @@ export default function CreateCampaignDrawer({
           scheduled_at,
         })
       ).unwrap();
-      showSuccessToast(
-        scheduled_at ? "Campaign scheduled" : "Campaign sent to WATI",
-        "top-right",
-        "light"
-      );
+      if (campaign?.outcome_unknown) {
+        // WATI never confirmed: send the manager to the list to check, never to "Send again".
+        showWarningToast(
+          campaign.detail || "WATI did not confirm the send. Check the campaigns list before retrying.",
+          "top-right",
+          "light"
+        );
+      } else {
+        showSuccessToast(
+          scheduled_at ? "Campaign scheduled" : "Campaign sent to WATI",
+          "top-right",
+          "light"
+        );
+      }
       onClose?.();
       const watiId = campaign?.broadcast_id || campaign?.id || campaign?.wati_broadcast_ids?.[0];
       if (watiId) {
@@ -363,6 +411,14 @@ export default function CreateCampaignDrawer({
         router.push("/wati/campaigns");
       }
     } catch (err) {
+      if (err?.code === "outcome_unknown" || err?.code === "send_in_progress") {
+        // May already be sent (or is being sent): lock Send for this wizard session.
+        const reason =
+          err.detail || "This campaign may already have been sent. Check the campaigns list.";
+        setSendLockedReason(reason);
+        showWarningToast(reason, "top-right", "light");
+        return;
+      }
       let detail = err?.detail || "Failed to create campaign";
       if (err?.wati_status === 401) detail = "WATI token expired or unauthorized (401).";
       else if (err?.wati_status === 429) detail = "WATI rate limited (429). Try again shortly.";
@@ -464,7 +520,7 @@ export default function CreateCampaignDrawer({
                 </p>
                 {broadcastName && !nameValid ? (
                   <p className="text-sm text-destructive">
-                    Enter at least 3 characters with no leading/trailing or double spaces.
+                    Enter at least {CAMPAIGN_NAME_MIN_LENGTH} characters with no leading/trailing or double spaces.
                   </p>
                 ) : null}
               </div>
@@ -474,13 +530,34 @@ export default function CreateCampaignDrawer({
               <div className="grid items-start gap-5 lg:grid-cols-2">
                 <div className="min-w-0 space-y-4">
                   <div className="space-y-2">
-                    <Label>Template</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Template</Label>
+                      {/* The list is cached for an hour; a just-approved template needs a reload. */}
+                      <button
+                        type="button"
+                        onClick={() => dispatch(fetchWatiTemplates({ refresh: true }))}
+                        disabled={outbound.templatesLoading}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#027eb5] hover:underline disabled:opacity-50"
+                        title="Fetch the latest approved templates from WATI"
+                      >
+                        <RefreshCw
+                          className={cn("h-3.5 w-3.5", outbound.templatesLoading && "animate-spin")}
+                        />
+                        Reload templates
+                        {templatesAgeLabel(outbound.templatesFetchedAt) ? (
+                          <span className="font-normal text-muted-foreground">
+                            · {templatesAgeLabel(outbound.templatesFetchedAt)}
+                          </span>
+                        ) : null}
+                      </button>
+                    </div>
                     {outbound.templatesLoading ? (
                       <div className="flex justify-center py-6">
                         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                       </div>
                     ) : (
-                      <div className="max-h-[min(40vh,22rem)] space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain pr-1">
+                      // Same height cap as the preview card so both columns line up with no empty gap below the list.
+                      <div className="max-h-[min(56vh,500px)] space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain pr-1">
                         {(outbound.templates || []).map((t) => (
                           <button
                             key={t.id || t.name}
@@ -628,6 +705,21 @@ export default function CreateCampaignDrawer({
             )}
           </div>
 
+          {sendLockedReason ? (
+            <div className="border-t border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-800">
+              {sendLockedReason}{" "}
+              <button
+                type="button"
+                className="font-medium underline underline-offset-2"
+                onClick={() => {
+                  onClose?.();
+                  router.push("/wati/campaigns");
+                }}
+              >
+                Open campaigns list
+              </button>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-2 border-t px-5 py-4">
             <Button
               type="button"
