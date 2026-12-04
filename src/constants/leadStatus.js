@@ -2,12 +2,10 @@
 
 export const LEAD_STATUS_OPTIONS = [
   { value: "new", label: "New" },
-  { value: "contacted", label: "Contacted" },
   { value: "interested", label: "Interested" },
   { value: "not_interested", label: "Not Interested" },
   { value: "callback", label: "Callback" },
   { value: "wrong_number", label: "Wrong Number" },
-  { value: "already_joined", label: "Already Joined" },
   { value: "already_joined_another_institute", label: "Already Joined Another Institute" },
   { value: "already_joined_our_institute", label: "Already Joined Our Institute" },
   { value: "not_answered", label: "Not Answered" },
@@ -18,6 +16,7 @@ export const LEAD_STATUS_OPTIONS = [
   { value: "other_language", label: "Other Language" },
   { value: "other_sales_person", label: "Other Sales Person" },
   { value: "demo_class", label: "Demo Class" },
+  { value: "mock_interview", label: "Mock Interview" },
 ];
 
 /** Statuses/outcomes that do NOT require next_follow_up_at — must match backend serializers. */
@@ -26,7 +25,7 @@ export const FOLLOW_UP_EXEMPT_STATUSES = [
   "enrolled",
   "already_joined",
   "already_joined_another_institute",
-  "already_joined_our_institute",
+  "already_joined_our_institute",  
   "other_language",
   "other_sales_person",
   "no_incoming",
@@ -65,18 +64,17 @@ export const LEAD_CALL_OUTCOME_OPTIONS = [
   { value: "other_language", label: "Other Language" },
   { value: "other_sales_person", label: "Other Sales Person" },
   { value: "demo_class", label: "Demo Class" },
+  { value: "mock_interview", label: "Mock Interview" },
   { value: "other", label: "Other" },
 ];
 
 export const LEAD_STATUS_PREFERRED_ORDER = [
   "new",
-  "contacted",
   "interested",
   "not_interested",
   "callback",
   "enrolled",
   "wrong_number",
-  "already_joined",
   "already_joined_another_institute",
   "already_joined_our_institute",
   "not_answered",
@@ -87,6 +85,7 @@ export const LEAD_STATUS_PREFERRED_ORDER = [
   "other_language",
   "other_sales_person",
   "demo_class",
+  "mock_interview",
 ];
 
 export const LEAD_STATUS_STYLES = {
@@ -108,6 +107,7 @@ export const LEAD_STATUS_STYLES = {
   other_language: "bg-violet-100 text-violet-800",
   other_sales_person: "bg-gray-100 text-gray-700",
   demo_class: "bg-indigo-100 text-indigo-800",
+  mock_interview: "bg-pink-100 text-pink-800",
 };
 
 const LEAD_STATUS_SELECT_STYLES = {
@@ -126,8 +126,16 @@ const LEAD_STATUS_SELECT_STYLES = {
   other_language: "bg-violet-100 text-violet-800 border-violet-200",
   other_sales_person: "bg-gray-100 text-gray-700 border-gray-200",
   demo_class: "bg-indigo-100 text-indigo-800 border-indigo-200",
+  mock_interview: "bg-pink-100 text-pink-800 border-pink-200",
 };
 
 export function getLeadStatusSelectClass(status) {
   return LEAD_STATUS_SELECT_STYLES[status] ?? "";
+}
+
+export function getCallOutcomeLabel(outcome) {
+  if (!outcome) return "";
+  const match = LEAD_CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome);
+  if (match) return match.label;
+  return String(outcome).replace(/_/g, " ");
 }

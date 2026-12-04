@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx-js-style";
 import withPrivateAuth from "@/components/withPrivateAuth";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -127,6 +128,7 @@ function downloadDemoStudentsExcel(rows) {
 
 function DemoStudentsPage() {
   const dispatch = useDispatch();
+  const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const {
     list,
@@ -150,10 +152,26 @@ function DemoStudentsPage() {
   // Demo list is shared across all sales roles — filter is available to everyone.
   const { persons } = useSalesPersons({ enabled: true });
 
-  const [filters, setFilters] = useState(emptyFilters);
-  const [appliedFilters, setAppliedFilters] = useState(emptyFilters);
+  const initialSearch = (searchParams.get("search") || "").trim();
+  const [filters, setFilters] = useState(() => ({
+    ...emptyFilters(),
+    search: initialSearch,
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    ...emptyFilters(),
+    search: initialSearch,
+  }));
   const [page, setPage] = useState(1);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+
+  useEffect(() => {
+    const nextSearch = (searchParams.get("search") || "").trim();
+    setFilters((prev) => (prev.search === nextSearch ? prev : { ...prev, search: nextSearch }));
+    setAppliedFilters((prev) =>
+      prev.search === nextSearch ? prev : { ...prev, search: nextSearch }
+    );
+    setPage(1);
+  }, [searchParams]);
 
   const loadData = useCallback(() => {
     dispatch(fetchDemoStudents({ page, pageSize: DEMO_STUDENTS_PAGE_SIZE, filters: appliedFilters }));
@@ -317,4 +335,18 @@ function DemoStudentsPage() {
   );
 }
 
-export default withPrivateAuth(DemoStudentsPage);
+function DemoStudentsPageWithSuspense() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+      }
+    >
+      <DemoStudentsPage />
+    </Suspense>
+  );
+}
+
+export default withPrivateAuth(DemoStudentsPageWithSuspense);

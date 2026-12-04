@@ -488,6 +488,9 @@ export default function StudentDetailClient() {
         : null;
   
   const isFullyPaid = offeredAmount != null && committedAmount >= offeredAmount;
+  // Saved amounts are divided by 10; the payment form works with full amounts.
+  const toFullAmount = (saved) => Math.round(saved * 1000) / 100;
+  const maxPaymentInput = pendingAmount != null ? toFullAmount(pendingAmount) : null;
   const canManageCourseBatch = user?.role === "manager" || user?.role === "super_admin";
   const canEditDetails = [
     "varshini10kcoders@gmail.com",
@@ -573,9 +576,9 @@ export default function StudentDetailClient() {
       return;
     }
     const newAmount = Number(paymentForm.amount);
-    if (offeredAmount != null && totalPaid + newAmount > offeredAmount) {
+    if (offeredAmount != null && totalPaid + newAmount / 10 > offeredAmount) {
       setPaymentError(
-        `Total payments would exceed offered amount. Offered: ₹ ${offeredAmount.toLocaleString()}, already paid: ₹ ${totalPaid.toLocaleString()}, remaining: ₹ ${pendingAmount.toLocaleString()}.`
+        `Total payments would exceed offered amount. Offered: ₹ ${toFullAmount(offeredAmount).toLocaleString()}, already paid: ₹ ${toFullAmount(totalPaid).toLocaleString()}, remaining: ₹ ${toFullAmount(pendingAmount).toLocaleString()}.`
       );
       return;
     }
@@ -1018,7 +1021,7 @@ export default function StudentDetailClient() {
               )}
               {offeredAmount != null && (
                 <p className="text-sm text-muted-foreground sm:col-span-2">
-                  You can add up to <strong>₹ {pendingAmount.toLocaleString()}</strong> (remaining of offered amount).
+                  You can add up to <strong>₹ {maxPaymentInput.toLocaleString()}</strong> (remaining of offered amount).
                 </p>
               )}
               <div>
@@ -1027,17 +1030,17 @@ export default function StudentDetailClient() {
                   type="number"
                   step="0.01"
                   min={0}
-                  max={pendingAmount != null ? pendingAmount : undefined}
+                  max={maxPaymentInput ?? undefined}
                   value={paymentForm.amount}
                   onChange={(e) => {
                     setPaymentForm((p) => ({ ...p, amount: e.target.value }));
                     setPaymentError(null);
                   }}
-                  placeholder={pendingAmount != null ? `Max ₹ ${pendingAmount.toLocaleString()}` : undefined}
+                  placeholder={maxPaymentInput != null ? `Max ₹ ${maxPaymentInput.toLocaleString()}` : undefined}
                 />
-                {offeredAmount != null && paymentForm.amount && Number(paymentForm.amount) > pendingAmount && (
+                {offeredAmount != null && paymentForm.amount && Number(paymentForm.amount) / 10 > pendingAmount && (
                   <p className="mt-1 text-sm text-destructive">
-                    Amount exceeds remaining. Max: ₹ {pendingAmount.toLocaleString()}.
+                    Amount exceeds remaining. Max: ₹ {maxPaymentInput.toLocaleString()}.
                   </p>
                 )}
               </div>
