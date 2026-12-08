@@ -34,7 +34,7 @@ const BATCH_SELECT_STYLES = {
 
 const COURSE_OPTIONS = LEAD_COURSE_VALUES;
 /** Max amount due allowed to move a student to an actual mentor batch (frontend gate). */
-const MAX_AMOUNT_DUE_FOR_MOVE = 15000;
+const MAX_AMOUNT_DUE_FOR_MOVE = 1500;
 
 function canManageSalesBatches(role) {
   return role === "manager" || role === "super_admin";
@@ -52,7 +52,7 @@ function getStudentAmountDue(student, paymentSummaryByStudent = {}) {
   return 0;
 }
 
-/** Eligible to move when not already moved and amount due is at most 15000. */
+/** Eligible to move when not already moved and amount due is at most 1500 (saved amounts are divided by 10). */
 function canSelectStudentForMove(student, paymentSummaryByStudent = {}) {
   if (!student || student.is_moved_to_batch) return false;
   return getStudentAmountDue(student, paymentSummaryByStudent) <= MAX_AMOUNT_DUE_FOR_MOVE;

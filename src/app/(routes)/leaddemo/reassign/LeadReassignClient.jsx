@@ -466,7 +466,12 @@ export default function LeadReassignClient() {
               <Button
                 type="button"
                 className="h-9"
-                disabled={!toPersonId || transferLoading || selectedIds.size === 0 || !transferReason.trim()}
+                disabled={
+                  !toPersonId ||
+                  transferLoading ||
+                  selectedIds.size === 0 ||
+                  !transferReason.trim()
+                }
                 onClick={handleTransfer}
               >
                 {transferLoading ? (
