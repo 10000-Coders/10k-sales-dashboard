@@ -16,6 +16,7 @@ export const LEAD_STATUS_OPTIONS = [
   { value: "other_language", label: "Other Language" },
   { value: "other_sales_person", label: "Other Sales Person" },
   { value: "demo_class", label: "Demo Class" },
+  { value: "mock_interview", label: "Mock Interview" },
 ];
 
 /** Statuses/outcomes that do NOT require next_follow_up_at — must match backend serializers. */
@@ -63,6 +64,7 @@ export const LEAD_CALL_OUTCOME_OPTIONS = [
   { value: "other_language", label: "Other Language" },
   { value: "other_sales_person", label: "Other Sales Person" },
   { value: "demo_class", label: "Demo Class" },
+  { value: "mock_interview", label: "Mock Interview" },
   { value: "other", label: "Other" },
 ];
 
@@ -83,6 +85,7 @@ export const LEAD_STATUS_PREFERRED_ORDER = [
   "other_language",
   "other_sales_person",
   "demo_class",
+  "mock_interview",
 ];
 
 export const LEAD_STATUS_STYLES = {
@@ -104,6 +107,7 @@ export const LEAD_STATUS_STYLES = {
   other_language: "bg-violet-100 text-violet-800",
   other_sales_person: "bg-gray-100 text-gray-700",
   demo_class: "bg-indigo-100 text-indigo-800",
+  mock_interview: "bg-pink-100 text-pink-800",
 };
 
 const LEAD_STATUS_SELECT_STYLES = {
@@ -122,6 +126,7 @@ const LEAD_STATUS_SELECT_STYLES = {
   other_language: "bg-violet-100 text-violet-800 border-violet-200",
   other_sales_person: "bg-gray-100 text-gray-700 border-gray-200",
   demo_class: "bg-indigo-100 text-indigo-800 border-indigo-200",
+  mock_interview: "bg-pink-100 text-pink-800 border-pink-200",
 };
 
 export function getLeadStatusSelectClass(status) {
