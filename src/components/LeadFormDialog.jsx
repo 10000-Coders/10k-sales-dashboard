@@ -10,11 +10,11 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { formSelectStyles, formSelectMenuPortalTarget } from "@/lib/reactSelectStyles";
 import { Loader2, User, Phone, Mail, Share2, Calendar, Activity, X, AlertCircle, CheckCircle2 } from "lucide-react";
-import { inquirySourceOptionsForValue } from "@/constants/leadInquirySource";
+import { inquirySourceOptionsForValue, STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 import { LEAD_COURSE_VALUES, LEAD_RELATED_VALUES, normalizeLeadRelatedValue } from "@/constants/leadCourse";
 import { LEAD_STATUS_FORM_OPTIONS, statusRequiresFollowUp } from "@/constants/leadStatus";
 import useToast from "@/hooks/useToast";
-import { getAllStudents, getAllBatchNames } from "@/utils/referrialApis";
+import { getAllStudents, getAllBatchNames, getMentors } from "@/utils/referrialApis";
 
 const STATUS_OPTIONS = LEAD_STATUS_FORM_OPTIONS;
 
@@ -65,6 +65,26 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   const [studentSearch, setStudentSearch] = useState("");
   const studentSearchDebounceRef = useRef(null);
   const isFriendSource = (form.source || "").trim().toLowerCase() === "friend";
+  const isStaffReferral = STAFF_REFERRAL_SOURCES.includes(form.source);
+  const [mentors, setMentors] = useState([]);
+
+  useEffect(() => {
+    // The referrer cannot be changed on edit, so the list is only needed for new leads.
+    if (!open || !isStaffReferral || isEdit) return;
+    let cancelled = false;
+    setMentors([]);
+    (async () => {
+      try {
+        const data = await getMentors({ source: form.source });
+        if (!cancelled) setMentors(data);
+      } catch {
+        if (!cancelled) setMentors([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isStaffReferral, isEdit, form.source]);
 
   const batchSelectOptions = useMemo(
     () => batchOptions.map((name) => ({ value: name, label: name })),
@@ -197,7 +217,7 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   }, [open, isFriendSource, form.referred_by_batch, studentSearch, isEdit, lead]);
 
   const handleChange = (field, value) => {
-    if (field === "source" && String(value || "").trim().toLowerCase() !== "friend") {
+    if (field === "source") {
       setStudentSearch("");
       setForm((prev) => ({
         ...prev,
@@ -224,6 +244,10 @@ const validateForm = () => {
   if (isFriendSource) {
     if (!(form.referred_by_batch || "").trim()) nextErrors.referred_by_batch = "Batch is required.";
     if (!form.referrer) nextErrors.referrer = "Student name is required.";
+  }
+  // Older referral leads may have no name, so only require it for new ones.
+  if (isStaffReferral && !isEdit && !form.referred_by_name) {
+    nextErrors.referred_by_name = "Referrer name is required.";
   }
   if (!(form.status || "").trim()) nextErrors.status = "Status is required.";
   if (form.status === "demo_class" && !(form.course || "").trim()) {
@@ -255,6 +279,13 @@ const validateForm = () => {
       payload.referrer = form.referrer ? Number(form.referrer) : null;
       payload.referred_by_name = (form.referred_by_name || "").trim();
       payload.referred_by_batch = (form.referred_by_batch || "").trim();
+    } else if (isStaffReferral) {
+      // For staff referrals, referred_by_batch holds the referrer's role.
+      // On edit the referrer is not sent, so the saved value stays as it is.
+      if (!isEdit) {
+        payload.referred_by_name = (form.referred_by_name || "").trim();
+        payload.referred_by_batch = (form.referred_by_batch || "").trim();
+      }
     } else {
       payload.referred_by_name = "";
       payload.referred_by_batch = "";
@@ -468,6 +499,48 @@ const validateForm = () => {
                   <option value="true">Yes</option>
                 </select>
               </div>
+
+              {isStaffReferral && (
+                <div className="grid gap-2">
+                  <Label htmlFor="staff_referrer" className="text-xs font-semibold text-gray-700 uppercase">Referred By *</Label>
+                  <Select
+                    inputId="staff_referrer"
+                    options={mentors.map((m) => ({ value: m.id, label: `${m.name} (${m.role})`, mentor: m }))}
+                    value={
+                      form.referred_by_name
+                        ? {
+                            value: form.referred_by_name,
+                            label: form.referred_by_batch
+                              ? `${form.referred_by_name} (${form.referred_by_batch})`
+                              : form.referred_by_name,
+                          }
+                        : null
+                    }
+                    onChange={(option) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        referred_by_name: option?.mentor.name || "",
+                        referred_by_batch: option?.mentor.role || "",
+                      }));
+                      setErrors((prev) => ({ ...prev, referred_by_name: undefined }));
+                    }}
+                    styles={formSelectStyles}
+                    isSearchable
+                    isClearable={!isEdit}
+                    isDisabled={isEdit}
+                    openMenuOnFocus
+                    placeholder="select name"
+                    menuPortalTarget={formSelectMenuPortalTarget}
+                    menuPosition="fixed"
+                    noOptionsMessage={() => "No mentor found"}
+                  />
+                  {isEdit ? (
+                    <p className="text-[10px] font-medium text-muted-foreground uppercase">Referrer cannot be changed when updating a lead</p>
+                  ) : errors.referred_by_name ? (
+                    <p className="text-[10px] font-bold text-destructive uppercase">{errors.referred_by_name}</p>
+                  ) : null}
+                </div>
+              )}
 
               {isFriendSource && (
                 <>

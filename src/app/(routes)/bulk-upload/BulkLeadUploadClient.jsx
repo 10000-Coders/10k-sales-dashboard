@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useDispatch, useSelector } from "react-redux";
 import * as XLSX from "xlsx";
@@ -37,10 +37,11 @@ import {
   MAX_BULK_LEAD_IMPORT,
   selectLeadsBulkCreateLoading,
 } from "@/redux/features/leads/leadsSlice";
-import { INQUIRY_SOURCE_OPTIONS, getInquirySourceLabel } from "@/constants/leadInquirySource";
+import { INQUIRY_SOURCE_OPTIONS, getInquirySourceLabel, STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 import { LEAD_RELATED_VALUES, getLeadRelatedLabel } from "@/constants/leadCourse";
 import { parseLeadsWorkbook, prepareBulkLeadImportRows } from "@/utils/parseLeadsExcel";
 import { formatApiError } from "@/utils/formatApiError";
+import { getMentors } from "@/utils/referrialApis";
 
 const SOURCE_OPTIONS = INQUIRY_SOURCE_OPTIONS.filter((o) => o.value);
 const RELATED_OPTIONS = LEAD_RELATED_VALUES;
@@ -77,13 +78,36 @@ export default function BulkLeadUploadClient() {
   const [defaults, setDefaults] = useState(initialDefaults);
   const [importResult, setImportResult] = useState(null);
 
+  const isStaffReferral = STAFF_REFERRAL_SOURCES.includes(defaults.source);
+  const [mentors, setMentors] = useState([]);
+  const [defaultReferrer, setDefaultReferrer] = useState(null);
+
+  useEffect(() => {
+    if (!isStaffReferral) return;
+    let cancelled = false;
+    setMentors([]);
+    (async () => {
+      try {
+        const data = await getMentors({ source: defaults.source });
+        if (!cancelled) setMentors(data);
+      } catch {
+        if (!cancelled) toast.error("Could not load the mentor list.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isStaffReferral, defaults.source]);
+
   const importOptions = useMemo(
     () => ({
       selectedSource: defaults.source,
       relatedType: defaults.relatedType,
       isAgent: defaults.isAgent === "true",
+      mentors,
+      defaultReferrer,
     }),
-    [defaults.source, defaults.relatedType, defaults.isAgent]
+    [defaults.source, defaults.relatedType, defaults.isAgent, mentors, defaultReferrer]
   );
 
   const previewRows = useMemo(
@@ -221,6 +245,7 @@ export default function BulkLeadUploadClient() {
                 value={SOURCE_OPTIONS.find((o) => o.value === defaults.source) || null}
                 onChange={(opt) => {
                   setDefaults((prev) => ({ ...prev, source: opt?.value || "" }));
+                  setDefaultReferrer(null);
                   setImportResult(null);
                 }}
                 styles={formSelectStyles}
@@ -261,6 +286,29 @@ export default function BulkLeadUploadClient() {
             </div>
           </div>
 
+          {isStaffReferral ? (
+            <div className="space-y-2 md:max-w-sm">
+              <Label>Referred by</Label>
+              <Select
+                options={mentors}
+                value={defaultReferrer}
+                getOptionValue={(m) => String(m.id)}
+                getOptionLabel={(m) => `${m.name} (${m.role})`}
+                onChange={(mentor) => {
+                  setDefaultReferrer(mentor);
+                  setImportResult(null);
+                }}
+                styles={formSelectStyles}
+                menuPortalTarget={formSelectMenuPortalTarget}
+                placeholder="Select name..."
+                isClearable
+              />
+              <p className="text-xs text-muted-foreground">
+                Used for rows that have no &quot;Referred By&quot; value in the sheet.
+              </p>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-3 border-t pt-4">
             <Button
               type="button"
@@ -291,7 +339,7 @@ export default function BulkLeadUploadClient() {
             ) : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            Expected Excel columns: Name, Phone, Email (optional), Added Time (optional). Max{" "}
+            Expected Excel columns: Name, Phone, Email (optional), Added Time (optional), Referred By (optional). Max{" "}
             {MAX_BULK_LEAD_IMPORT} leads per import.
           </p>
         </CardContent>
@@ -346,6 +394,7 @@ export default function BulkLeadUploadClient() {
                     <TableHead>Phone</TableHead>
                     <TableHead>Email</TableHead>
                     <TableHead>Source</TableHead>
+                    {isStaffReferral ? <TableHead>Referred by</TableHead> : null}
                     <TableHead>Related</TableHead>
                     <TableHead>Agent</TableHead>
                     <TableHead>Row</TableHead>
@@ -365,6 +414,11 @@ export default function BulkLeadUploadClient() {
                       <TableCell className="text-sm">
                         {getInquirySourceLabel(defaults.source) || "—"}
                       </TableCell>
+                      {isStaffReferral ? (
+                        <TableCell className="text-sm">
+                          {row.referrer ? `${row.referrer.name} (${row.referrer.role})` : "—"}
+                        </TableCell>
+                      ) : null}
                       <TableCell className="text-sm">
                         {getLeadRelatedLabel(defaults.relatedType)}
                       </TableCell>

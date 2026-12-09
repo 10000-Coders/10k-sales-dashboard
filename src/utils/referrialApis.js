@@ -70,4 +70,10 @@ export async function getAllBatchNames(config = {}) {
     return sortUniqueBatchNames(names.filter(Boolean));
 }
 
+/** Mentors as [{ id, name, role }]. The backend narrows them by params.source / params.referred_only. */
+export async function getMentors(params = {}) {
+    const response = await axios.get('/mentors/dropdown/', { params });
+    return Array.isArray(response.data) ? response.data : [];
+}
+
 export default getAllStudents;

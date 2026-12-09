@@ -249,7 +249,7 @@ function DateAccountSummaryPage() {
 
   const salesPersonSelectOptions = useMemo(
     () => [
-      { value: "", label: "All" },
+      { value: "", label: "All counselors" },
       ...(persons || []).map((p) => ({
         value: String(p.id),
         label: p.name || `User ${p.id}`,
@@ -263,7 +263,7 @@ function DateAccountSummaryPage() {
 
   const receiverSelectOptions = useMemo(
     () => [
-      { value: "", label: "All" },
+      { value: "", label: "All banks" },
       ...(receivers || []).map((r) => ({
         value: String(r.id),
         label: r.bank_name || r.upi_id
