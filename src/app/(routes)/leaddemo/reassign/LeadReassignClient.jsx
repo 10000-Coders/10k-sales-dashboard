@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useDispatch, useSelector } from "react-redux";
 import { useSalesPersons } from "@/hooks/useSalesData";
@@ -33,6 +33,7 @@ import {
   Phone,
   Mail,
   Search,
+  ChevronDown,
 } from "lucide-react";
 import {
   bulkReassignLeads,
@@ -55,6 +56,102 @@ const FILTER_SELECT_CLASS =
 
 const STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS;
 const SOURCE_OPTIONS = LEAD_SOURCE_FILTER_OPTIONS;
+
+function SearchablePersonDropdown({
+  label,
+  allLabel,
+  value,
+  onChange,
+  persons,
+  open,
+  onOpenChange,
+  dropdownRef,
+  search,
+  onSearchChange,
+  minWidth = "min-w-[180px]",
+}) {
+  const selectedPerson = persons.find((p) => String(p.id) === value);
+  const filteredPersons = search.trim()
+    ? persons.filter((p) =>
+        (p.name || "").toLowerCase().includes(search.toLowerCase())
+      )
+    : persons;
+
+  return (
+    <div className={cn("relative", minWidth)} ref={dropdownRef}>
+      <button
+        type="button"
+        onClick={() => onOpenChange(!open)}
+        className={cn(
+          "flex h-9 w-full items-center justify-between gap-2",
+          "h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+        )}
+        aria-label={label}
+        aria-expanded={open}
+      >
+        <span className="truncate text-left">
+          {selectedPerson ? selectedPerson.name : allLabel}
+        </span>
+        <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[220px] rounded-md border border-input bg-white shadow-md dark:bg-slate-900">
+          <div className="p-2 border-b border-input">
+            <Input
+              type="search"
+              placeholder="Search counselor..."
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              className="h-8 text-sm"
+              autoFocus
+            />
+          </div>
+          <ul className="max-h-[240px] overflow-auto py-1">
+            <li>
+              <button
+                type="button"
+                className={cn(
+                  "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                  !value && "bg-slate-100 dark:bg-slate-800 font-medium"
+                )}
+                onClick={() => {
+                  onChange("");
+                  onOpenChange(false);
+                  onSearchChange("");
+                }}
+              >
+                {allLabel}
+              </button>
+            </li>
+            {filteredPersons.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  className={cn(
+                    "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                    value === String(p.id) && "bg-slate-100 dark:bg-slate-800 font-medium"
+                  )}
+                  onClick={() => {
+                    onChange(String(p.id));
+                    onOpenChange(false);
+                    onSearchChange("");
+                  }}
+                >
+                  {p.name}
+                </button>
+              </li>
+            ))}
+            {filteredPersons.length === 0 && (
+              <li className="px-3 py-4 text-center text-sm text-muted-foreground">
+                No match
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function formatDateTime(d) {
   if (!d) return "—";
@@ -80,7 +177,7 @@ export default function LeadReassignClient() {
     () =>
       persons.filter((p) => {
         const role = (p.role || "").toLowerCase();
-        return role === "counselor" || role === "manager";
+        return role === "counselor" || role === "manager" || role === "super_admin";
       }),
     [persons]
   );
@@ -103,6 +200,12 @@ export default function LeadReassignClient() {
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
   const [transferReason, setTransferReason] = useState("");
+  const [filterPersonDropdownOpen, setFilterPersonDropdownOpen] = useState(false);
+  const [toPersonDropdownOpen, setToPersonDropdownOpen] = useState(false);
+  const [filterPersonSearch, setFilterPersonSearch] = useState("");
+  const [toPersonSearch, setToPersonSearch] = useState("");
+  const filterPersonDropdownRef = useRef(null);
+  const toPersonDropdownRef = useRef(null);
 
   const targetPersons = useMemo(() => persons, [persons]);
 
@@ -135,6 +238,26 @@ export default function LeadReassignClient() {
       dispatch(clearReassignState());
     };
   }, [dispatch]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (
+        filterPersonDropdownRef.current &&
+        !filterPersonDropdownRef.current.contains(e.target)
+      ) {
+        setFilterPersonDropdownOpen(false);
+      }
+      if (
+        toPersonDropdownRef.current &&
+        !toPersonDropdownRef.current.contains(e.target)
+      ) {
+        setToPersonDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
   useEffect(() => {
     setPage(1);
@@ -302,25 +425,21 @@ export default function LeadReassignClient() {
 
           <div className="flex flex-wrap items-end gap-3 border-t pt-4">
             <div className="flex min-w-[200px] flex-col gap-1">
-              <label htmlFor="filter-person" className="text-xs font-medium text-muted-foreground">
+              <label className="text-xs font-medium text-muted-foreground">
                 Counselor filter
               </label>
-              <select
-                id="filter-person"
+              <SearchablePersonDropdown
                 value={filterPersonId}
-                onChange={(e) => setFilterPersonId(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-              >
-                <option value="">All counselors</option>
-                {fromPersonOptions.map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name}
-                    {(p.role || "").toLowerCase() !== "counselor"
-                      ? ` (${(p.role || "").replace(/_/g, " ")})`
-                      : ""}
-                  </option>
-                ))}
-              </select>
+                onChange={setFilterPersonId}
+                persons={fromPersonOptions}
+                open={filterPersonDropdownOpen}
+                onOpenChange={setFilterPersonDropdownOpen}
+                dropdownRef={filterPersonDropdownRef}
+                search={filterPersonSearch}
+                onSearchChange={setFilterPersonSearch}
+                allLabel="All counselors"
+                minWidth="min-w-[200px]"
+              />
             </div>
             <div className="flex min-w-[150px] flex-col gap-1">
               <label htmlFor="filter-date-from" className="text-xs font-medium text-muted-foreground">
@@ -432,22 +551,21 @@ export default function LeadReassignClient() {
               </Button>
               <span className="text-sm text-muted-foreground">{selectedIds.size} selected</span>
               <div className="flex min-w-[200px] flex-col gap-1">
-                <label htmlFor="to-person" className="text-xs font-medium text-muted-foreground">
+                <label className="text-xs font-medium text-muted-foreground">
                   Transfer to
                 </label>
-                <select
-                  id="to-person"
+                <SearchablePersonDropdown
                   value={toPersonId}
-                  onChange={(e) => setToPersonId(e.target.value)}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-                >
-                  <option value="">Select counselor…</option>
-                  {targetPersons.map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setToPersonId}
+                  persons={targetPersons}
+                  open={toPersonDropdownOpen}
+                  onOpenChange={setToPersonDropdownOpen}
+                  dropdownRef={toPersonDropdownRef}
+                  search={toPersonSearch}
+                  onSearchChange={setToPersonSearch}
+                  allLabel="Select counselor…"
+                  minWidth="min-w-[200px]"
+                />
               </div>
               <div className="flex min-w-[220px] flex-1 flex-col gap-1">
                 <label htmlFor="transfer-reason" className="text-xs font-medium text-muted-foreground">
@@ -547,7 +665,7 @@ export default function LeadReassignClient() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {reassignLeads.map((lead, index) => (
+                  {reassignLeads.map((lead) => (
                     <TableRow
                       key={lead.id}
                       className={cn(

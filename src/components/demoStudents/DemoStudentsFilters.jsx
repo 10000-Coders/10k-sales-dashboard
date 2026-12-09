@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+import SearchableFilterDropdown from "@/components/SearchableFilterDropdown";
 
 const STATUS_OPTIONS = ["New", "Enrolled", "Active", "Not Interested"];
 
@@ -91,35 +92,25 @@ export default function DemoStudentsFilters({
           ))}
         </select>
 
-        <select
+        <SearchableFilterDropdown
+          label="Filter by trainer"
+          searchPlaceholder="Search trainer..."
+          allLabel={trainersLoading ? "Loading trainers…" : "All trainers"}
           value={filters.demoTrainer || ""}
-          onChange={(e) => set("demoTrainer", e.target.value)}
-          className={FILTER_CONTROL_CLASS}
-          aria-label="Filter by trainer"
+          options={trainers}
+          onChange={(id) => set("demoTrainer", id)}
           disabled={trainersLoading}
-        >
-          <option value="">{trainersLoading ? "Loading trainers…" : "All trainers"}</option>
-          {trainers.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
+        />
 
         {showSalesPersonFilter ? (
-          <select
+          <SearchableFilterDropdown
+            label="Filter by counselor"
+            searchPlaceholder="Search counselor..."
+            allLabel="All counselors"
             value={filters.salesPerson}
-            onChange={(e) => set("salesPerson", e.target.value)}
-            className={FILTER_CONTROL_CLASS}
-            aria-label="Filter by sales person"
-          >
-            <option value="">All sales persons</option>
-            {persons.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            options={persons}
+            onChange={(id) => set("salesPerson", id)}
+          />
         ) : (
           <div className="hidden lg:block" aria-hidden="true" />
         )}

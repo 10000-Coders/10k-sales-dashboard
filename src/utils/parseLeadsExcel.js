@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 
 /** Trim Excel cells: NBSP → space, collapse repeated spaces, strip ends. */
 export function trimCellValue(value, { collapseInner = true } = {}) {
@@ -233,26 +234,55 @@ export function validateExcelLeadRow(row) {
   };
 }
 
+/**
+ * Referrer for a staff referral row: the sheet's "Referred By" wins, else the dropdown choice.
+ * Sheet names must exist in the mentor list so the leads can be filtered by referrer later.
+ */
+function resolveStaffReferrer(row, mentors, defaultReferrer) {
+  const name = String(trimCellValue(getRowValue(row, "Referred By")) || "");
+  if (!name) {
+    return defaultReferrer ? { mentor: defaultReferrer } : { issue: "Referred By" };
+  }
+  const role = String(trimCellValue(getRowValue(row, "Referred By Batch")) || "").toLowerCase();
+  const matches = mentors.filter((m) => m.name.trim().toLowerCase() === name.toLowerCase());
+  const mentor = matches.find((m) => m.role.toLowerCase() === role) || matches[0];
+  return mentor ? { mentor } : { issue: `"${name}" is not in the list for this source` };
+}
+
 /** Build preview rows for bulk import UI (keeps invalid rows visible). */
 export function prepareBulkLeadImportRows(
   rows,
   salesPersonId,
-  { selectedSource, relatedType = "none", isAgent = false } = {},
+  { selectedSource, relatedType = "none", isAgent = false, mentors = [], defaultReferrer = null } = {},
 ) {
   if (!salesPersonId) return [];
+  const isStaffReferral = STAFF_REFERRAL_SOURCES.includes(selectedSource);
   return rows.map((row, index) => {
     const validation = validateExcelLeadRow(row);
+    const referrer = isStaffReferral ? resolveStaffReferrer(row, mentors, defaultReferrer) : null;
+    if (referrer?.issue) {
+      validation.missing.push(referrer.issue);
+      validation.isValid = false;
+    }
     const canBuildPayload = validation.isValid && Boolean(selectedSource);
     return {
       rowNumber: index + 1,
       raw: row,
       validation,
+      referrer: referrer?.mentor || null,
       payload: canBuildPayload
-        ? mapExcelRowToLeadPayload(row, salesPersonId, {
-            selectedSource,
-            relatedType,
-            isAgent,
-          })
+        ? {
+            ...mapExcelRowToLeadPayload(row, salesPersonId, {
+              selectedSource,
+              relatedType,
+              isAgent,
+            }),
+            // For staff referrals, referred_by_batch holds the referrer's role.
+            ...(referrer && {
+              referred_by_name: referrer.mentor.name,
+              referred_by_batch: referrer.mentor.role,
+            }),
+          }
         : null,
     };
   });
