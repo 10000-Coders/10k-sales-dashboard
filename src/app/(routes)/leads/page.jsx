@@ -23,13 +23,14 @@ import {
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { LeadFormDialog } from "@/components/LeadFormDialog";
+import SearchableFilterDropdown from "@/components/SearchableFilterDropdown";
 import { Loader2, UserPlus, Pencil, Phone, Search, ChevronDown, ChevronLeft, ChevronRight, Upload, ArrowRightLeft, BarChart3 } from "lucide-react";
 import {
   LEAD_STATUS_FILTER_OPTIONS,
   LEAD_STATUS_STYLES,
   getCallOutcomeLabel,
 } from "@/constants/leadStatus";
-import { getInquirySourceLabel, LEAD_SOURCE_FILTER_OPTIONS } from "@/constants/leadInquirySource";
+import { getInquirySourceLabel, LEAD_SOURCE_FILTER_OPTIONS, STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 import {
   LEAD_COURSE_FILTER_OPTIONS,
   LEAD_IS_RELATED_FILTER_OPTIONS,
@@ -50,6 +51,7 @@ import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
 
 /** Only Manager sees all leads; Admin and Counselor see only their own. */
+import { getMentors } from "@/utils/referrialApis";
 import withPrivateAuth from "@/components/withPrivateAuth";
 
 function parseCsvParam(value) {
@@ -307,6 +309,41 @@ function LeadsPageInner() {
   );
   const [filterSources, setFilterSources] = useState(() => parseCsvParam(searchParams.get("source")));
   const [filterCourses, setFilterCourses] = useState(() => parseCsvParam(searchParams.get("course")));
+  const [filterReferrer, setFilterReferrer] = useState(() => searchParams.get("referred_by") || "");
+  const [referrerOptions, setReferrerOptions] = useState([]);
+  // The referrer filter appears when every selected source is a staff referral source.
+  const referralSource =
+    filterSources.length && filterSources.every((source) => STAFF_REFERRAL_SOURCES.includes(source))
+      ? filterSources.join(",")
+      : "";
+  const showReferrerFilter = Boolean(referralSource);
+  const activeReferrer = showReferrerFilter ? filterReferrer : "";
+
+  useEffect(() => {
+    if (!referralSource) return;
+    let cancelled = false;
+    setReferrerOptions([]);
+    (async () => {
+      try {
+        const mentors = await getMentors({ source: referralSource, referred_only: true });
+        // The filter matches on the saved name, so list each name once with its role(s).
+        const rolesByName = new Map();
+        for (const m of mentors) {
+          rolesByName.set(m.name, [...(rolesByName.get(m.name) || []), m.role]);
+        }
+        const options = [...rolesByName].map(([name, roles]) => ({
+          id: name,
+          name: `${name} (${roles.join(", ")})`,
+        }));
+        if (!cancelled) setReferrerOptions(options);
+      } catch {
+        if (!cancelled) setReferrerOptions([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [referralSource]);
   const [filterIsRelated, setFilterIsRelated] = useState(() => searchParams.get("is_related") || "");
   const [filterIsAgent, setFilterIsAgent] = useState(() => searchParams.get("is_agent") || "");
   const [filterIsInterested, setFilterIsInterested] = useState(
@@ -445,7 +482,7 @@ function LeadsPageInner() {
 
   const fetchLeads = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
-    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
 
     if (forceRefresh) {
       leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -492,6 +529,7 @@ function LeadsPageInner() {
         if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
         if (filterSources.length) params.set("source", filterSources.join(","));
         if (filterCourses.length) params.set("course", filterCourses.join(","));
+        if (activeReferrer) params.set("referred_by_name", activeReferrer);
         if (filterIsRelated) params.set("is_related", filterIsRelated);
         if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
         if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
@@ -529,13 +567,14 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
     setFilterHistoryStatus("");
     setFilterSources([]);
     setFilterCourses([]);
+    setFilterReferrer("");
     setFilterIsRelated("");
     setFilterIsAgent("");
     setFilterIsInterested("");
@@ -577,6 +616,7 @@ function LeadsPageInner() {
     setFilterHistoryStatus(searchParams.get("history_status") || "");
     setFilterSources(parseCsvParam(searchParams.get("source")));
     setFilterCourses(parseCsvParam(searchParams.get("course")));
+    setFilterReferrer(searchParams.get("referred_by") || "");
     setFilterIsRelated(searchParams.get("is_related") || "");
     setFilterIsAgent(searchParams.get("is_agent") || "");
     setFilterIsInterested(searchParams.get("is_interested") || "");
@@ -599,7 +639,7 @@ function LeadsPageInner() {
       return;
     }
     setPage(1);
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -607,6 +647,7 @@ function LeadsPageInner() {
     if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
     if (filterSources.length) params.set("source", filterSources.join(","));
     if (filterCourses.length) params.set("course", filterCourses.join(","));
+    if (activeReferrer) params.set("referred_by", activeReferrer);
     if (filterIsRelated) params.set("is_related", filterIsRelated);
     if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
     if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
@@ -636,6 +677,7 @@ function LeadsPageInner() {
     filterHistoryStatus,
     filterSources,
     filterCourses,
+    activeReferrer,
     filterIsRelated,
     filterIsAgent,
     filterIsInterested,
@@ -712,6 +754,7 @@ function LeadsPageInner() {
       if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
       if (filterSources.length) params.set("source", filterSources.join(","));
       if (filterCourses.length) params.set("course", filterCourses.join(","));
+      if (activeReferrer) params.set("referred_by_name", activeReferrer);
       if (filterIsRelated) params.set("is_related", filterIsRelated);
       if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
       if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
@@ -840,7 +883,10 @@ function LeadsPageInner() {
               label="Filter by inquiry source"
               options={SOURCE_OPTIONS}
               selected={filterSources}
-              onChange={setFilterSources}
+              onChange={(sources) => {
+                setFilterSources(sources);
+                setFilterReferrer("");
+              }}
               open={sourceDropdownOpen}
               onOpenChange={(open) => {
                 setSourceDropdownOpen(open);
@@ -855,6 +901,17 @@ function LeadsPageInner() {
               allLabel="All sources"
               minWidth="min-w-[160px]"
             />
+            {showReferrerFilter && (
+              <SearchableFilterDropdown
+                label="Filter by referrer"
+                searchPlaceholder="Search name or role..."
+                allLabel="All referrers"
+                value={filterReferrer}
+                options={referrerOptions}
+                onChange={setFilterReferrer}
+                className="w-[220px]"
+              />
+            )}
             <LeadMultiSelectFilter
               id="filter-course"
               label="Filter by course"
@@ -1163,6 +1220,12 @@ function LeadsPageInner() {
                             {sourceLabel ? (
                               <span className="w-fit rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
                                 {sourceLabel}
+                              </span>
+                            ) : null}
+                            {lead.referred_by_name?.trim() ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                By: <span className="font-medium text-foreground">{lead.referred_by_name.trim()}</span>
+                                {lead.referred_by_batch?.trim() ? ` (${lead.referred_by_batch.trim()})` : ""}
                               </span>
                             ) : null}
                           </div>

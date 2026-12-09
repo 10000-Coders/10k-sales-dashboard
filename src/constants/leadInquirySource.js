@@ -27,6 +27,14 @@ export const LEAD_SOURCE_VALUES = [
   { value: "direct_message", label: "Direct Message" },
 ];
 
+/** Sources where a staff member (from the mentor list) is the referrer. */
+export const STAFF_REFERRAL_SOURCES = [
+  "suresh_referals",
+  "crm_referals",
+  "pm_referals",
+  "triner_referals",
+];
+
 /** Leads list filter — includes all sources + unknown (empty source). */
 export const LEAD_SOURCE_FILTER_OPTIONS = [
   { value: "", label: "All sources" },
