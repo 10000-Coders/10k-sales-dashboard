@@ -84,6 +84,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       router.push("/payments");
     } else if (text === "Demo Reviews") {
       router.push("/demo-reviews");
+    } else if (text === "Website Leads") {
+      router.push("/website-leads");
     } else if (text === "Demo Students") {
       router.push("/demo-students");
     } else if (text === "Demo Trainers") {

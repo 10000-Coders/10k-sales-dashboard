@@ -12,6 +12,7 @@ import {
   // Trophy, // scholarship test
   Presentation,
   UserCog,
+  Globe,
 } from "lucide-react";
 
 /** Nav + page title for /public-challenges (scholarship tests). */
@@ -26,6 +27,7 @@ export const routeObject = {
   "/students": "Students",
   "/payments": "Payments",
   "/demo-reviews": "Demo Reviews",
+  "/website-leads": "Website Leads",
   "/demo-students": "Demo Students",
   "/demo-students/transfer": "Transfer Demo Students",
   "/demo-trainers": "Demo Trainers",
@@ -44,6 +46,7 @@ export const MenuItems = [
   { text: "Account Summary", icon: BarChart3, managerOnly: true },
   { text: "Referrals", textForCounselor: "Your referral leads", icon: Share2 },
   { text: "Demo Reviews", icon: ClipboardList },
+  { text: "Website Leads", icon: Globe, managerOrSuperAdminOnly: true },
   { text: "Demo Students", icon: Presentation },
   { text: "Demo Trainers", icon: UserCog, managerOrSuperAdminOnly: true },
   // { text: SCHOLARSHIP_TEST_NAV_LABEL, icon: Trophy, adminManagerSuperAdminOnly: true },
