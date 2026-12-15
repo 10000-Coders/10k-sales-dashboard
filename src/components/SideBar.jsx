@@ -45,7 +45,9 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
     // if (pathname?.startsWith("/public-challenges")) {
     //   setActiveItem(SCHOLARSHIP_TEST_NAV_LABEL);
     // } else
-    if (pathname?.startsWith("/leads") || pathname?.startsWith("/bulk-upload")) {
+    if (pathname?.startsWith("/wati-automations")) {
+      setActiveItem("WATI automations");
+    } else if (pathname?.startsWith("/leads") || pathname?.startsWith("/bulk-upload")) {
       setActiveItem("Leads");
     } else if (pathname?.startsWith("/referrals")) {
       setActiveItem("Referrals");
@@ -74,6 +76,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       router.push("/sales-persons");
     } else if (text === "Leads") {
       router.push(getLeadsListHref());
+    } else if (text === "WATI automations") {
+      router.push("/wati-automations");
     } else if (text === "Referrals") {
       router.push("/referrals");
     } else if (text === "Activities") {

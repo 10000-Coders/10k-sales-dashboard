@@ -49,6 +49,15 @@ import { saveLeadsFiltersQuery } from "@/lib/leadsFiltersUrl";
 import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
 import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
+import { canSeeWati } from "@/lib/watiAccess";
+import {
+  WATI_RESPONSE_FILTERS,
+  WATI_STATUS_FILTERS,
+  watiReasonLabel,
+  watiReplyLabel,
+  watiStatusClass,
+  watiStatusLabel,
+} from "@/lib/watiLabels";
 
 /** Only Manager sees all leads; Admin and Counselor see only their own. */
 import { getMentors } from "@/utils/referrialApis";
@@ -65,6 +74,12 @@ function parseCsvParam(value) {
 function parsePageParam(value) {
   const n = Number.parseInt(String(value || "1"), 10);
   return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
+function watiStatusFromSearch(searchParams) {
+  const status = searchParams.get("wati_status") || "";
+  if (status) return status;
+  return searchParams.get("wati") === "sent" ? "sent" : "";
 }
 
 /** Only Manager sees all leads; Admin, Counselor and Super Admin see only their own. */
@@ -288,6 +303,7 @@ function LeadsPageInner() {
   const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const isManagerRole = isManager(user?.role);
+  const showWati = canSeeWati(user?.role);
   const { persons: managerPersons, refetch: refetchPersons } = useSalesPersons({
     enabled: isManagerRole,
   });
@@ -364,6 +380,8 @@ function LeadsPageInner() {
   );
   const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get("date_to") || "");
+  const [filterWatiStatus, setFilterWatiStatus] = useState(() => watiStatusFromSearch(searchParams));
+  const [filterWatiResponse, setFilterWatiResponse] = useState(() => searchParams.get("wati_response") || "");
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [searchDebounce, setSearchDebounce] = useState(() => searchParams.get("q") || "");
   const [counselorDropdownOpen, setCounselorDropdownOpen] = useState(false);
@@ -482,7 +500,7 @@ function LeadsPageInner() {
 
   const fetchLeads = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
-    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${filterWatiStatus}|${filterWatiResponse}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
 
     if (forceRefresh) {
       leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -539,6 +557,8 @@ function LeadsPageInner() {
         if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
         if (filterDateFrom) params.set("created_after", filterDateFrom);
         if (filterDateTo) params.set("created_before", filterDateTo);
+        if (showWati && filterWatiStatus) params.set("wati_status", filterWatiStatus);
+        if (showWati && filterWatiResponse) params.set("wati_response", filterWatiResponse);
         if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
         if (isManagerRole && filterPerson) {
           params.set("sales_person", filterPerson);
@@ -567,7 +587,7 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, filterWatiStatus, filterWatiResponse, searchDebounce, activeReferrer, page, isManagerRole, showWati, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
@@ -584,6 +604,8 @@ function LeadsPageInner() {
     setFilterTransferredTo("");
     setFilterDateFrom("");
     setFilterDateTo("");
+    setFilterWatiStatus("");
+    setFilterWatiResponse("");
     setSearchQuery("");
     setSearchDebounce("");
     setCounselorSearch("");
@@ -627,6 +649,8 @@ function LeadsPageInner() {
     setFilterTransferBatch(searchParams.get("transfer_batch") || "");
     setFilterDateFrom(searchParams.get("date_from") || "");
     setFilterDateTo(searchParams.get("date_to") || "");
+    setFilterWatiStatus(watiStatusFromSearch(searchParams));
+    setFilterWatiResponse(searchParams.get("wati_response") || "");
     const q = searchParams.get("q") || "";
     setSearchQuery(q);
     setSearchDebounce(q);
@@ -639,7 +663,7 @@ function LeadsPageInner() {
       return;
     }
     setPage(1);
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, filterWatiStatus, filterWatiResponse, searchDebounce, activeReferrer]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -658,6 +682,8 @@ function LeadsPageInner() {
     if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
+    if (showWati && filterWatiStatus) params.set("wati_status", filterWatiStatus);
+    if (showWati && filterWatiResponse) params.set("wati_response", filterWatiResponse);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
     if (page > 1) params.set("page", String(page));
     const qs = params.toString();
@@ -687,6 +713,9 @@ function LeadsPageInner() {
     filterTransferredTo,
     filterDateFrom,
     filterDateTo,
+    filterWatiStatus,
+    filterWatiResponse,
+    showWati,
     searchDebounce,
     page,
     isManagerRole,
@@ -1042,6 +1071,35 @@ function LeadsPageInner() {
                 minWidth="min-w-[180px]"
               />
             )}
+            <div className="flex w-full flex-wrap items-center gap-2 overflow-x-auto">
+            {showWati ? (
+              <div className="flex flex-nowrap items-center gap-2">
+                <select
+                  value={filterWatiStatus}
+                  onChange={(e) => setFilterWatiStatus(e.target.value)}
+                  className={cn(FILTER_SELECT_CLASS, "min-w-[170px]")}
+                  aria-label="Filter by WATI status"
+                >
+                  {WATI_STATUS_FILTERS.map((option) => (
+                    <option key={option.value || "all-wati-status"} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={filterWatiResponse}
+                  onChange={(e) => setFilterWatiResponse(e.target.value)}
+                  className={cn(FILTER_SELECT_CLASS, "min-w-[150px]")}
+                  aria-label="Filter by WATI response"
+                >
+                  {WATI_RESPONSE_FILTERS.map((option) => (
+                    <option key={option.value || "all-wati-response"} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
             <input
               type="date"
               value={filterDateFrom}
@@ -1064,6 +1122,7 @@ function LeadsPageInner() {
             >
               Clear Filter
             </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -1077,7 +1136,7 @@ function LeadsPageInner() {
             <p className="py-6 text-center text-muted-foreground">No leads yet. Add one to get started.</p>
           ) : (
             <div className="w-full min-w-0 overflow-x-auto">
-              <Table className="min-w-[1100px]">
+              <Table className={showWati ? "min-w-[1400px]" : "min-w-[1100px]"}>
                 <TableHeader>
                   <TableRow>
                     <TableHead className="sticky left-0 z-20 min-w-[140px] w-[140px] bg-card">
@@ -1100,6 +1159,12 @@ function LeadsPageInner() {
                     <TableHead className="min-w-[130px]">Next follow-up</TableHead>
                     <TableHead className="min-w-[140px]">Last activity</TableHead>
                     <TableHead className="min-w-[200px]">Last transfer</TableHead>
+                    {showWati ? (
+                      <>
+                        <TableHead className="min-w-[160px]">WATI status</TableHead>
+                        <TableHead className="min-w-[180px]">WATI response</TableHead>
+                      </>
+                    ) : null}
                     <TableHead className="w-12 text-right" />
                   </TableRow>
                 </TableHeader>
@@ -1288,6 +1353,35 @@ function LeadsPageInner() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </TableCell>
+                      {showWati ? (
+                        <>
+                          <TableCell>
+                            <span
+                              className={cn(
+                                "rounded-full px-2 py-0.5 text-xs font-medium",
+                                watiStatusClass(lead.wati?.status)
+                              )}
+                            >
+                              {watiStatusLabel(lead.wati?.status)}
+                            </span>
+                            {lead.wati?.reason && (lead.wati?.status === "not_sent" || lead.wati?.status === "failed") ? (
+                              <p className="mt-1 max-w-[160px] text-xs text-muted-foreground">
+                                {watiReasonLabel(lead.wati.reason)}
+                              </p>
+                            ) : null}
+                            {lead.wati?.template_name ? (
+                              <p className="mt-1 max-w-[160px] truncate text-xs text-muted-foreground" title={lead.wati.template_name}>
+                                {lead.wati.template_name}
+                              </p>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="max-w-[180px] text-sm text-muted-foreground">
+                            <span title={lead.wati?.response_text || ""}>
+                              {watiReplyLabel(lead.wati, { short: true })}
+                            </span>
+                          </TableCell>
+                        </>
+                      ) : null}
                       <TableCell
                         className="text-right"
                         onClick={(e) => e.stopPropagation()}

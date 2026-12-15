@@ -42,6 +42,7 @@ import { LEAD_RELATED_VALUES, getLeadRelatedLabel } from "@/constants/leadCourse
 import { parseLeadsWorkbook, prepareBulkLeadImportRows } from "@/utils/parseLeadsExcel";
 import { formatApiError } from "@/utils/formatApiError";
 import { getMentors } from "@/utils/referrialApis";
+import { canSeeWati } from "@/lib/watiAccess";
 
 const SOURCE_OPTIONS = INQUIRY_SOURCE_OPTIONS.filter((o) => o.value);
 const RELATED_OPTIONS = LEAD_RELATED_VALUES;
@@ -468,6 +469,9 @@ export default function BulkLeadUploadClient() {
                 <span className="text-amber-700">
                   Skipped (missing data): {rowDataIssuesCount}
                 </span>
+              ) : null}
+              {canSeeWati(user?.role) && importResult.whatsapp_queued != null ? (
+                <span>WhatsApp queued for {importResult.whatsapp_queued} leads.</span>
               ) : null}
             </div>
             {failedFromApi.length > 0 ? (

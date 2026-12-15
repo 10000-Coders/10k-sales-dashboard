@@ -18,6 +18,14 @@ import { Label } from "@/components/ui/label";
 import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
+import { canSeeWati } from "@/lib/watiAccess";
+import {
+  formatWatiTime,
+  watiReasonLabel,
+  watiReplyLabel,
+  watiStatusClass,
+  watiStatusLabel,
+} from "@/lib/watiLabels";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { getInquirySourceLabel } from "@/constants/leadInquirySource";
@@ -363,6 +371,47 @@ export default function LeadDetailClient() {
           ) : null}
         </CardContent>
       </Card>
+
+      {canSeeWati(user?.role) && lead.wati ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <MessageCircle className="h-5 w-5" />
+              WhatsApp
+            </CardTitle>
+            <CardDescription>Latest WhatsApp message for this lead.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", watiStatusClass(lead.wati.status))}>
+                {watiStatusLabel(lead.wati.status)}
+              </span>
+              <span className="text-muted-foreground">{formatWatiTime(lead.wati.status_at)}</span>
+            </div>
+            {lead.wati.template_name ? <p>Template: {lead.wati.template_name}</p> : null}
+            {lead.wati.reason ? <p>Reason: {watiReasonLabel(lead.wati.reason)}</p> : null}
+            <p>Reply: {watiReplyLabel(lead.wati)}</p>
+            {lead.wati.response_kind ? (
+              <p className="text-muted-foreground">Reply type: {lead.wati.response_kind}</p>
+            ) : null}
+            {lead.wati.responded_at ? (
+              <p className="text-muted-foreground">Replied: {formatWatiTime(lead.wati.responded_at)}</p>
+            ) : null}
+            {lead.wati.response_url ? (
+              <a
+                href={lead.wati.response_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-primary underline underline-offset-2"
+              >
+                Open clicked link
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            ) : null}
+            <p className="text-muted-foreground">This reply does not change the lead status.</p>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {user?.role === "manager" && transferHistory.length > 0 && (
           <Card>

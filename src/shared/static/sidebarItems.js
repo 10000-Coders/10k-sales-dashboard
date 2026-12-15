@@ -12,6 +12,7 @@ import {
   // Trophy, // scholarship test
   Presentation,
   UserCog,
+  MessageCircle,
 } from "lucide-react";
 
 /** Nav + page title for /public-challenges (scholarship tests). */
@@ -20,6 +21,7 @@ export const SCHOLARSHIP_TEST_NAV_LABEL = "Scholarship test";
 export const routeObject = {
   "/": "Dashboard",
   "/leads": "Leads",
+  "/wati-automations": "WATI automations",
   "/sales-persons": "Sales persons",
   "/referrals": "Referrals",
   "/activities": "Activities",
@@ -38,6 +40,7 @@ export const routeObject = {
 export const MenuItems = [
   { text: "Dashboard", icon: LayoutDashboard },
   { text: "Leads", icon: UserPlus },
+  { text: "WATI automations", icon: MessageCircle, managerOrSuperAdminOnly: true },
   { text: "Students", icon: GraduationCap },
   { text: "Payments", icon: CreditCard, adminOrManagerOnly: true, allowCounselor: true },
   { text: "Batches", icon: Layers, managerOnly: true },
