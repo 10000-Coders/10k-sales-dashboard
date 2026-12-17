@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft, ExternalLink } from "lucide-react";
+import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft, ExternalLink, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
@@ -28,6 +28,7 @@ import {
   LEAD_CALL_OUTCOME_OPTIONS,
   statusRequiresFollowUp,
 } from "@/constants/leadStatus";
+import { LeadFormDialog } from "@/components/LeadFormDialog";
 import useToast from "@/hooks/useToast";
 
 function getActivityIcon(type) {
@@ -84,6 +85,7 @@ export default function LeadDetailClient() {
   });
   const [activitySubmitting, setActivitySubmitting] = useState(false);
   const [activityError, setActivityError] = useState(null);
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
 
   const fetchLead = useCallback(async () => {
     if (!id) return;
@@ -260,6 +262,16 @@ export default function LeadDetailClient() {
                       (lead.status?.replace(/_/g, " ") || "—")}
                   </span>
                 </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0 border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700"
+                  onClick={() => setEditDialogOpen(true)}
+                  aria-label={`Update ${lead.name}`}
+                >
+                  <Pencil className="h-4 w-4" />
+                  Update
+                </Button>
                 {lead.status !== "enrolled" && (
                   <>
                     {lead.status === "demo_class" && lead.mobile ? (
@@ -309,6 +321,12 @@ export default function LeadDetailClient() {
             ) : null}
             {lead.source ? (
               <span>Source: {getInquirySourceLabel(lead.source)}</span>
+            ) : null}
+            {lead.college_name?.trim() ? (
+              <span>College: {lead.college_name.trim()}</span>
+            ) : null}
+            {lead.graduation_year ? (
+              <span>Graduation year: {lead.graduation_year}</span>
             ) : null}
           </div>
 
@@ -572,6 +590,17 @@ export default function LeadDetailClient() {
           )}
         </CardContent>
       </Card>
+
+      <LeadFormDialog
+        open={editDialogOpen}
+        onClose={() => setEditDialogOpen(false)}
+        lead={lead}
+        currentUserId={user?.id}
+        onSuccess={() => {
+          fetchLead();
+          fetchActivities();
+        }}
+      />
     </div>
   );
 }

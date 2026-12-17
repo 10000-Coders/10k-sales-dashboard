@@ -14,6 +14,7 @@ import { inquirySourceOptionsForValue, STAFF_REFERRAL_SOURCES } from "@/constant
 import { LEAD_COURSE_VALUES, LEAD_RELATED_VALUES, normalizeLeadRelatedValue } from "@/constants/leadCourse";
 import { LEAD_STATUS_FORM_OPTIONS, statusRequiresFollowUp } from "@/constants/leadStatus";
 import useToast from "@/hooks/useToast";
+import { fetchCollegeNames } from "@/lib/collegeApi";
 import { getAllStudents, getAllBatchNames, getMentors } from "@/utils/referrialApis";
 
 const STATUS_OPTIONS = LEAD_STATUS_FORM_OPTIONS;
@@ -48,6 +49,8 @@ const initialForm = {
   referred_by_batch: "",
   status: "",
   course: "",
+  college_name: "",
+  graduation_year: "",
   is_related: "none",
   is_agent: false,
   next_follow_up_at: "",
@@ -64,6 +67,12 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [studentSearch, setStudentSearch] = useState("");
   const studentSearchDebounceRef = useRef(null);
+  const collegeWrapRef = useRef(null);
+  const [collegeQuery, setCollegeQuery] = useState("");
+  const [collegeOptions, setCollegeOptions] = useState([]);
+  const [collegeLoading, setCollegeLoading] = useState(false);
+  const [collegeOpen, setCollegeOpen] = useState(false);
+  const [collegeFetchError, setCollegeFetchError] = useState("");
   const isFriendSource = (form.source || "").trim().toLowerCase() === "friend";
   const isStaffReferral = STAFF_REFERRAL_SOURCES.includes(form.source);
   const [mentors, setMentors] = useState([]);
@@ -123,17 +132,63 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
           referred_by_batch: lead.referred_by_batch ?? "",
           status: lead.status ?? "new",
           course: lead.course ?? "",
+          college_name: lead.college_name ?? "",
+          graduation_year:
+            lead.graduation_year != null && lead.graduation_year !== ""
+              ? String(lead.graduation_year)
+              : "",
           is_related: normalizeLeadRelatedValue(lead.is_related),
           is_agent: Boolean(lead.is_agent),
           next_follow_up_at: lead.next_follow_up_at ? lead.next_follow_up_at.slice(0, 16) : "",
         });
+        setCollegeQuery(lead.college_name ?? "");
       } else {
         setForm(initialForm);
+        setCollegeQuery("");
       }
       setErrors({});
       setStudentSearch("");
+      setCollegeOpen(false);
+      setCollegeOptions([]);
+      setCollegeFetchError("");
     }
   }, [open, lead]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocClick = (e) => {
+      if (!collegeWrapRef.current?.contains(e.target)) setCollegeOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !collegeOpen) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCollegeLoading(true);
+      setCollegeFetchError("");
+      try {
+        const { colleges } = await fetchCollegeNames({
+          search: collegeQuery.trim(),
+          pageSize: 50,
+        });
+        if (!cancelled) setCollegeOptions(colleges);
+      } catch {
+        if (!cancelled) {
+          setCollegeOptions([]);
+          setCollegeFetchError("Could not load colleges. Try again.");
+        }
+      } finally {
+        if (!cancelled) setCollegeLoading(false);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, collegeQuery, collegeOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -253,6 +308,14 @@ const validateForm = () => {
   if (form.status === "demo_class" && !(form.course || "").trim()) {
     nextErrors.course = "Course is required for Demo Class.";
   }
+  const graduationYearRaw = String(form.graduation_year ?? "").trim();
+  if (graduationYearRaw) {
+    const year = Number(graduationYearRaw);
+    if (!Number.isInteger(year)) nextErrors.graduation_year = "Year must be a number (YYYY).";
+    else if (year < 1990 || year > 2035) {
+      nextErrors.graduation_year = "Year must be between 1990 and 2035.";
+    }
+  }
    if (form.next_follow_up_at) {
      const dt = new Date(form.next_follow_up_at);
      if (isNaN(dt.getTime())) nextErrors.next_follow_up_at = "Enter a valid date/time.";
@@ -272,6 +335,10 @@ const validateForm = () => {
       // Source dropdown is disabled on edit; still send existing value so PUT keeps it.
       source: (form.source || "").trim(),
       course: (form.course || "").trim(),
+      college_name: (form.college_name || "").trim(),
+      graduation_year: String(form.graduation_year ?? "").trim()
+        ? Number(form.graduation_year)
+        : null,
       is_related: normalizeLeadRelatedValue(form.is_related),
       is_agent: Boolean(form.is_agent),
     };
@@ -441,9 +508,7 @@ const validateForm = () => {
                     ))}
                   </select>
                 </div>
-                {isEdit ? (
-                  <p className="text-[10px] font-medium text-muted-foreground uppercase">Source cannot be changed when updating a lead</p>
-                ) : errors.source ? (
+                {!isEdit && errors.source ? (
                   <p className="text-[10px] font-bold text-destructive uppercase">{errors.source}</p>
                 ) : null}
               </div>
@@ -469,6 +534,90 @@ const validateForm = () => {
                   ))}
                 </select>
                 {errors.course && <p className="text-[10px] font-bold text-destructive uppercase">{errors.course}</p>}
+              </div>
+
+              <div className="relative grid gap-2 md:col-span-2" ref={collegeWrapRef}>
+                <Label htmlFor="college_name" className="text-xs font-semibold text-gray-700 uppercase">
+                  College Name
+                </Label>
+                <Input
+                  id="college_name"
+                  value={collegeQuery}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setCollegeQuery(v);
+                    setForm((prev) => ({ ...prev, college_name: "" }));
+                    setCollegeOpen(true);
+                    if (errors.college_name) {
+                      setErrors((prev) => ({ ...prev, college_name: undefined }));
+                    }
+                  }}
+                  onFocus={() => setCollegeOpen(true)}
+                  placeholder="Search and select college name"
+                  autoComplete="off"
+                  className={cn("h-11", errors.college_name && "border-destructive ring-destructive")}
+                />
+                {collegeOpen && (
+                  <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-auto rounded-md border bg-background shadow-md">
+                    {collegeLoading ? (
+                      <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Loading colleges…
+                      </div>
+                    ) : collegeFetchError ? (
+                      <p className="px-3 py-2 text-sm text-destructive">{collegeFetchError}</p>
+                    ) : collegeOptions.length === 0 ? (
+                      <p className="px-3 py-2 text-sm text-muted-foreground">No colleges found</p>
+                    ) : (
+                      collegeOptions.map((college) => (
+                        <button
+                          key={college.id}
+                          type="button"
+                          className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
+                          onClick={() => {
+                            const name = college.college_name || "";
+                            setCollegeQuery(name);
+                            setForm((prev) => ({ ...prev, college_name: name }));
+                            setCollegeOpen(false);
+                            if (errors.college_name) {
+                              setErrors((prev) => ({ ...prev, college_name: undefined }));
+                            }
+                          }}
+                        >
+                          <span className="font-medium">{college.college_name}</span>
+                          {college.college_code ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {college.college_code}
+                            </span>
+                          ) : null}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+                {errors.college_name && (
+                  <p className="text-[10px] font-bold text-destructive uppercase">{errors.college_name}</p>
+                )}
+              </div>
+
+              <div className="grid gap-2">
+                <Label htmlFor="graduation_year" className="text-xs font-semibold text-gray-700 uppercase">
+                  Graduation Year
+                </Label>
+                <Input
+                  id="graduation_year"
+                  type="number"
+                  inputMode="numeric"
+                  min={1990}
+                  max={2035}
+                  placeholder="e.g. 2024"
+                  value={form.graduation_year}
+                  onChange={(e) => handleChange("graduation_year", e.target.value)}
+                  className={cn("h-11", errors.graduation_year && "border-destructive ring-destructive")}
+                />
+                {errors.graduation_year && (
+                  <p className="text-[10px] font-bold text-destructive uppercase">{errors.graduation_year}</p>
+                )}
               </div>
 
               <div className="grid gap-2">
