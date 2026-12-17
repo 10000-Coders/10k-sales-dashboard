@@ -47,6 +47,7 @@ import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { saveLeadsFiltersQuery } from "@/lib/leadsFiltersUrl";
 import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
+import { fetchCollegeNames } from "@/lib/collegeApi";
 import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
 
@@ -78,6 +79,10 @@ let leadsFetchPromise = null;
 let leadsFetchCacheKey = null;
 const LEADS_CACHE_MS = 5000;
 const LEADS_PAGE_SIZE = 40;
+/** Same delay for text/number filters (search, graduation year) before refetching leads. */
+const LEADS_FILTER_DEBOUNCE_MS = 3000;
+/** Shorter delay only for the college autocomplete API while typing in the dropdown. */
+const COLLEGE_OPTIONS_DEBOUNCE_MS = 300;
 
 const STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS;
 const HISTORY_STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS.map((o) =>
@@ -364,6 +369,15 @@ function LeadsPageInner() {
   );
   const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get("date_to") || "");
+  const [filterCollegeName, setFilterCollegeName] = useState(
+    () => searchParams.get("college_name") || ""
+  );
+  const [graduationYearQuery, setGraduationYearQuery] = useState(
+    () => searchParams.get("graduation_year") || ""
+  );
+  const [filterGraduationYear, setFilterGraduationYear] = useState(
+    () => searchParams.get("graduation_year") || ""
+  );
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [searchDebounce, setSearchDebounce] = useState(() => searchParams.get("q") || "");
   const [counselorDropdownOpen, setCounselorDropdownOpen] = useState(false);
@@ -374,6 +388,11 @@ function LeadsPageInner() {
   const [counselorSearch, setCounselorSearch] = useState("");
   const [transferredFromSearch, setTransferredFromSearch] = useState("");
   const [transferredToSearch, setTransferredToSearch] = useState("");
+  const [collegeQuery, setCollegeQuery] = useState(() => searchParams.get("college_name") || "");
+  const [collegeOptions, setCollegeOptions] = useState([]);
+  const [collegeOpen, setCollegeOpen] = useState(false);
+  const [collegeLoading, setCollegeLoading] = useState(false);
+  const [collegeFetchError, setCollegeFetchError] = useState("");
   const [page, setPage] = useState(() => parsePageParam(searchParams.get("page")));
   const [pagination, setPagination] = useState({
     count: 0,
@@ -386,6 +405,7 @@ function LeadsPageInner() {
   const transferredToDropdownRef = useRef(null);
   const sourceDropdownRef = useRef(null);
   const courseDropdownRef = useRef(null);
+  const collegeFilterRef = useRef(null);
   const skipPageResetRef = useRef(true);
   const skipUrlSyncRef = useRef(true);
   /** Tracks last query applied from URL so notification clicks refresh filters while on /leads. */
@@ -475,14 +495,45 @@ function LeadsPageInner() {
       if (courseDropdownRef.current && !courseDropdownRef.current.contains(e.target)) {
         setCourseDropdownOpen(false);
       }
+      if (collegeFilterRef.current && !collegeFilterRef.current.contains(e.target)) {
+        setCollegeOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (!collegeOpen) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCollegeLoading(true);
+      setCollegeFetchError("");
+      try {
+        const { colleges } = await fetchCollegeNames({
+          search: collegeQuery.trim(),
+          page: 1,
+          pageSize: 50,
+        });
+        if (!cancelled) setCollegeOptions(colleges);
+      } catch {
+        if (!cancelled) {
+          setCollegeOptions([]);
+          setCollegeFetchError("Could not load colleges.");
+        }
+      } finally {
+        if (!cancelled) setCollegeLoading(false);
+      }
+    }, COLLEGE_OPTIONS_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [collegeOpen, collegeQuery]);
+
   const fetchLeads = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
-    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterCollegeName}|${filterGraduationYear}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
 
     if (forceRefresh) {
       leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -537,6 +588,8 @@ function LeadsPageInner() {
         if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
         if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
         if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+        if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+        if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
         if (filterDateFrom) params.set("created_after", filterDateFrom);
         if (filterDateTo) params.set("created_before", filterDateTo);
         if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -567,7 +620,7 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterCollegeName, filterGraduationYear, filterDateFrom, filterDateTo, searchDebounce, activeReferrer, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
@@ -582,6 +635,11 @@ function LeadsPageInner() {
     setFilterIsTransferred("");
     setFilterTransferredFrom("");
     setFilterTransferredTo("");
+    setFilterCollegeName("");
+    setGraduationYearQuery("");
+    setFilterGraduationYear("");
+    setCollegeQuery("");
+    setCollegeOpen(false);
     setFilterDateFrom("");
     setFilterDateTo("");
     setSearchQuery("");
@@ -599,9 +657,17 @@ function LeadsPageInner() {
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(() => setSearchDebounce(searchQuery), 3000);
+    const t = setTimeout(() => setSearchDebounce(searchQuery), LEADS_FILTER_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [searchQuery]);
+
+  useEffect(() => {
+    const t = setTimeout(
+      () => setFilterGraduationYear(graduationYearQuery.trim()),
+      LEADS_FILTER_DEBOUNCE_MS
+    );
+    return () => clearTimeout(t);
+  }, [graduationYearQuery]);
 
   // When already on /leads, notification click only changes query string — sync URL → filter UI/state.
   useEffect(() => {
@@ -625,6 +691,12 @@ function LeadsPageInner() {
     setFilterTransferredFrom(searchParams.get("transferred_from") || "");
     setFilterTransferredTo(searchParams.get("transferred_to") || "");
     setFilterTransferBatch(searchParams.get("transfer_batch") || "");
+    const collegeFromUrl = searchParams.get("college_name") || "";
+    setFilterCollegeName(collegeFromUrl);
+    setCollegeQuery(collegeFromUrl);
+    const gradFromUrl = searchParams.get("graduation_year") || "";
+    setGraduationYearQuery(gradFromUrl);
+    setFilterGraduationYear(gradFromUrl);
     setFilterDateFrom(searchParams.get("date_from") || "");
     setFilterDateTo(searchParams.get("date_to") || "");
     const q = searchParams.get("q") || "";
@@ -639,7 +711,7 @@ function LeadsPageInner() {
       return;
     }
     setPage(1);
-  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterDateFrom, filterDateTo, searchDebounce, activeReferrer]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterCollegeName, filterGraduationYear, filterDateFrom, filterDateTo, searchDebounce, activeReferrer]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -656,6 +728,8 @@ function LeadsPageInner() {
     if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
     if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
     if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+    if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+    if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
@@ -685,6 +759,8 @@ function LeadsPageInner() {
     filterIsTransferred,
     filterTransferredFrom,
     filterTransferredTo,
+    filterCollegeName,
+    filterGraduationYear,
     filterDateFrom,
     filterDateTo,
     searchDebounce,
@@ -722,6 +798,8 @@ function LeadsPageInner() {
     "Email",
     "Source",
     "Course",
+    "College",
+    "Graduation Year",
     "Status",
     "Status History",
     "Sales Person",
@@ -762,6 +840,8 @@ function LeadsPageInner() {
       if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
       if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
       if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+      if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+      if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
       params.set("created_after", filterDateFrom);
       params.set("created_before", filterDateTo);
       if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -777,6 +857,8 @@ function LeadsPageInner() {
         Email: lead.email || "",
         Source: getInquirySourceLabel(lead.source) || lead.source || "",
         Course: getLeadCourseLabel(lead.course) || lead.course || "",
+        College: lead.college_name || "",
+        "Graduation Year": lead.graduation_year ?? "",
         Status: lead.status || "",
         "Status History": uniqueStatusHistory(lead.status_history).join(" → "),
         "Sales Person": lead.sales_person_name || "",
@@ -1042,6 +1124,102 @@ function LeadsPageInner() {
                 minWidth="min-w-[180px]"
               />
             )}
+            <div className="relative min-w-[200px] max-w-[260px]" ref={collegeFilterRef}>
+              <Input
+                type="search"
+                value={collegeQuery}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCollegeQuery(v);
+                  if (!v.trim()) setFilterCollegeName("");
+                  else if (v.trim() !== filterCollegeName) setFilterCollegeName("");
+                  setCollegeOpen(true);
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }}
+                onFocus={() => {
+                  setCollegeOpen(true);
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }}
+                placeholder="College name..."
+                autoComplete="off"
+                className="h-9"
+                aria-label="Filter by college name"
+                title={filterCollegeName || "Filter by college name"}
+              />
+              {collegeOpen && (
+                <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[260px] max-h-56 overflow-auto rounded-md border border-input bg-white shadow-md">
+                  {collegeLoading ? (
+                    <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading colleges…
+                    </div>
+                  ) : collegeFetchError ? (
+                    <p className="px-3 py-2 text-sm text-destructive">{collegeFetchError}</p>
+                  ) : collegeOptions.length === 0 ? (
+                    <p className="px-3 py-2 text-sm text-muted-foreground">No colleges found</p>
+                  ) : (
+                    <>
+                      {filterCollegeName ? (
+                        <button
+                          type="button"
+                          className="block w-full border-b border-input px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted"
+                          onClick={() => {
+                            setCollegeQuery("");
+                            setFilterCollegeName("");
+                            setCollegeOpen(false);
+                          }}
+                        >
+                          Clear college filter
+                        </button>
+                      ) : null}
+                      {collegeOptions.map((college) => (
+                        <button
+                          key={college.id}
+                          type="button"
+                          className={cn(
+                            "block w-full px-3 py-2 text-left text-sm hover:bg-muted",
+                            filterCollegeName === (college.college_name || "") && "bg-muted font-medium"
+                          )}
+                          onClick={() => {
+                            const name = college.college_name || "";
+                            setCollegeQuery(name);
+                            setFilterCollegeName(name);
+                            setCollegeOpen(false);
+                          }}
+                        >
+                          <span className="font-medium">{college.college_name}</span>
+                          {college.college_code ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {college.college_code}
+                            </span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={1990}
+              max={2035}
+              value={graduationYearQuery}
+              onChange={(e) => setGraduationYearQuery(e.target.value)}
+              placeholder="Grad year"
+              className="h-9 w-[110px]"
+              aria-label="Filter by graduation year"
+              title="Filter by graduation year (applies after you stop typing)"
+            />
             <input
               type="date"
               value={filterDateFrom}
@@ -1097,6 +1275,7 @@ function LeadsPageInner() {
                       <TableHead className="min-w-[120px]">At least once interested</TableHead>
                     )}
                     <TableHead className="min-w-[140px]">Course / Source</TableHead>
+                    <TableHead className="min-w-[160px]">College / Grad year</TableHead>
                     <TableHead className="min-w-[130px]">Next follow-up</TableHead>
                     <TableHead className="min-w-[140px]">Last activity</TableHead>
                     <TableHead className="min-w-[200px]">Last transfer</TableHead>
@@ -1230,6 +1409,18 @@ function LeadsPageInner() {
                             ) : null}
                           </div>
                         )}
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="block max-w-[180px] truncate" title={lead.college_name || undefined}>
+                            {lead.college_name?.trim() || "—"}
+                          </span>
+                          {lead.graduation_year ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              Grad: {lead.graduation_year}
+                            </span>
+                          ) : null}
+                        </div>
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {lead.next_follow_up_at ? (

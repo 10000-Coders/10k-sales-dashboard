@@ -108,6 +108,11 @@ export default function NewStudentPage() {
             student_email: data.email || f.student_email,
             student_mobile: mobile || f.student_mobile,
             course: COURSE_VALUES.has(leadCourse) ? leadCourse : f.course,
+            college_name: data.college_name || f.college_name,
+            year_of_passing:
+              data.graduation_year != null && data.graduation_year !== ""
+                ? String(data.graduation_year)
+                : f.year_of_passing,
           }));
         })
         .catch(() => {})
