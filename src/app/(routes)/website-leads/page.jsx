@@ -54,21 +54,6 @@ const COURSE_BADGES = [
   { name: "Python Full Stack", color: "bg-yellow-50 text-yellow-800 border-yellow-100", match: ["python"] },
 ];
 
-const MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
 const FILTER_SELECT_CLASS =
   "h-8 w-full rounded-md border border-input bg-background px-2.5 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -76,9 +61,14 @@ const TH = "h-9 px-2 text-xs font-medium text-muted-foreground";
 const TD = "px-2 py-2 text-sm align-middle";
 
 function getCourseBadge(interestedIn) {
-  if (!interestedIn || typeof interestedIn !== "string") return COURSE_BADGES[0];
+  if (!interestedIn || typeof interestedIn !== "string" || !interestedIn.trim()) return null;
   const text = interestedIn.toLowerCase().trim();
-  return COURSE_BADGES.find((b) => b.match.some((m) => text.includes(m))) || COURSE_BADGES[0];
+  return (
+    COURSE_BADGES.find((b) => b.match.some((m) => text.includes(m))) || {
+      name: interestedIn.trim(),
+      color: "bg-muted text-muted-foreground border-border",
+    }
+  );
 }
 
 /** visitedOn entries are {timestamp, datetime} objects from the backend; return epoch-ms numbers. */
@@ -110,7 +100,23 @@ function formatVisitDate(timestamp) {
   return `${date.getDate()}${months[date.getMonth()]} ${date.getFullYear()} | ${days[date.getDay()]} | ${time}`;
 }
 
-const EMPTY_FILTERS = { startDate: "", endDate: "", month: "", year: "", searchQuery: "" };
+const EMPTY_FILTERS = { startDate: "", endDate: "", passoutYear: "", searchQuery: "" };
+const FILTER_DEBOUNCE_MS = 400;
+
+function useDebouncedFilter(value, onDebouncedChange) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const next = value.trim();
+      setDebounced((prev) => {
+        if (prev !== next) onDebouncedChange();
+        return next;
+      });
+    }, FILTER_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [value, onDebouncedChange]);
+  return [debounced, setDebounced];
+}
 
 function WebsiteLeadsPage() {
   const user = useSelector((state) => state.userAuth?.user);
@@ -128,6 +134,9 @@ function WebsiteLeadsPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const resetPage = useCallback(() => setCurrentPage(1), []);
+  const [debouncedSearch, setDebouncedSearch] = useDebouncedFilter(filters.searchQuery, resetPage);
+  const [debouncedPassoutYear, setDebouncedPassoutYear] = useDebouncedFilter(filters.passoutYear, resetPage);
   const [sortConfig, setSortConfig] = useState({ field: "visitedOn", direction: "desc" });
 
   const fetchList = useCallback(async () => {
@@ -137,6 +146,8 @@ function WebsiteLeadsPage() {
       setError(null);
       const params = { page: currentPage, page_size: itemsPerPage };
       if (assignedFilter) params.assigned = assignedFilter;
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (debouncedPassoutYear) params.year_of_passing = debouncedPassoutYear;
       const { data } = await axios.get("/website-leads/", { params });
       const payload = data?.data || {};
       setStudents(Array.isArray(payload.items) ? payload.items : []);
@@ -151,7 +162,7 @@ function WebsiteLeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [canView, currentPage, itemsPerPage, assignedFilter]);
+  }, [canView, currentPage, itemsPerPage, assignedFilter, debouncedSearch, debouncedPassoutYear]);
 
   useEffect(() => {
     fetchList();
@@ -173,17 +184,13 @@ function WebsiteLeadsPage() {
     }
   };
 
-  // Filters apply to the rows of the page currently loaded (the API is paginated).
+  // Start/End Date filters apply to the rows of the page currently loaded; search and passout year are server-side.
   const filteredStudents = useMemo(() => {
-    const term = filters.searchQuery.toLowerCase().trim();
     const start = filters.startDate ? new Date(filters.startDate) : null;
     const end = filters.endDate ? new Date(filters.endDate) : null;
     if (end) end.setHours(23, 59, 59, 999);
-    const month = filters.month ? Number.parseInt(filters.month, 10) - 1 : null;
-    const year = filters.year ? Number.parseInt(filters.year, 10) : null;
 
     return students.filter((s) => {
-      if (term && !(s.name?.toLowerCase().includes(term) || s.email?.toLowerCase().includes(term))) return false;
       if (start || end) {
         const last = lastVisitOf(s);
         if (!last) return false;
@@ -191,17 +198,9 @@ function WebsiteLeadsPage() {
         if (start && d < start) return false;
         if (end && d > end) return false;
       }
-      if (month !== null || year !== null) {
-        const stamps = visitTimestamps(s);
-        const ok = stamps.some((t) => {
-          const d = new Date(t);
-          return (month === null || d.getMonth() === month) && (year === null || d.getFullYear() === year);
-        });
-        if (!ok) return false;
-      }
       return true;
     });
-  }, [students, filters]);
+  }, [students, filters.startDate, filters.endDate]);
 
   const sortedStudents = useMemo(() => {
     const dir = sortConfig.direction === "asc" ? 1 : -1;
@@ -268,11 +267,6 @@ function WebsiteLeadsPage() {
     return [1, "...", currentPage - 1, currentPage, currentPage + 1, "...", totalPages];
   }, [currentPage, totalPages]);
 
-  const years = useMemo(() => {
-    const y = new Date().getFullYear();
-    return [y, y - 1, y - 2];
-  }, []);
-
   if (!canView) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center p-3 sm:p-4">
@@ -326,14 +320,14 @@ function WebsiteLeadsPage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">Search Student</label>
               <div className="relative">
                 <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   type="search"
-                  placeholder="Search by name or email..."
+                  placeholder="Search by name or mobile..."
                   value={filters.searchQuery}
                   onChange={(e) => updateFilter({ searchQuery: e.target.value })}
                   className="h-8 pl-8"
@@ -364,34 +358,19 @@ function WebsiteLeadsPage() {
               )}
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Month</label>
-              <select
-                value={filters.month}
-                onChange={(e) => updateFilter({ month: e.target.value })}
-                className={FILTER_SELECT_CLASS}
-              >
-                <option value="">All Months</option>
-                {MONTHS.map((m, i) => (
-                  <option key={m} value={String(i + 1)}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Year</label>
-              <select
-                value={filters.year}
-                onChange={(e) => updateFilter({ year: e.target.value })}
-                className={FILTER_SELECT_CLASS}
-              >
-                <option value="">All Years</option>
-                {years.map((y) => (
-                  <option key={y} value={String(y)}>
-                    {y}
-                  </option>
-                ))}
-              </select>
+              <label className="text-xs font-medium text-muted-foreground">Passout Year</label>
+              <Input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="e.g. 2026"
+                value={filters.passoutYear}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 4);
+                  updateFilter({ passoutYear: digitsOnly });
+                }}
+                className="h-8"
+              />
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">Assignment</label>
@@ -417,13 +396,20 @@ function WebsiteLeadsPage() {
                 variant="outline"
                 size="sm"
                 className="h-8"
-                onClick={() => setFilters(EMPTY_FILTERS)}
+                onClick={() => {
+                  setFilters(EMPTY_FILTERS);
+                  setDebouncedSearch("");
+                  setDebouncedPassoutYear("");
+                  setCurrentPage(1);
+                }}
               >
                 Clear All Filters
               </Button>
-              <span className="text-xs text-muted-foreground">
-                Filters apply to the {students.length} rows on this page.
-              </span>
+              {(filters.startDate || filters.endDate) && (
+                <span className="text-xs text-muted-foreground">
+                  Date filters apply to the {students.length} rows on this page.
+                </span>
+              )}
             </div>
           )}
 
@@ -595,14 +581,16 @@ function WebsiteLeadsPage() {
                         </TableCell>
                         <TableCell className={TD}>
                           <div className="text-foreground">{s.mobile || "—"}</div>
-                          <span
-                            className={cn(
-                              "mt-0.5 inline-flex w-fit rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                              badge.color
-                            )}
-                          >
-                            {badge.name}
-                          </span>
+                          {badge && (
+                            <span
+                              className={cn(
+                                "mt-0.5 inline-flex w-fit rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                                badge.color
+                              )}
+                            >
+                              {badge.name}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className={cn(TD, "whitespace-nowrap text-muted-foreground")}>
                           {formatVisitDate(lastVisitOf(s))}
