@@ -199,8 +199,8 @@ function WebsiteLeadsPage() {
     }
     setDownloadLoading(true);
     try {
-      const params = { ...buildFilterParams(), export: "true" };
-      const { data } = await axios.get("/website-leads/", { params });
+      const params = buildFilterParams();
+      const { data } = await axios.get("/website-leads/export/", { params });
       const rows = Array.isArray(data?.data?.items) ? data.data.items : [];
       if (rows.length === 0) {
         showErrorToast("No website leads found to download for the current filters.", "top-right", "light");
