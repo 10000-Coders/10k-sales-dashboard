@@ -18,6 +18,7 @@ export const LEAD_SOURCE_VALUES = [
   { value: "meta_whatsapp_vasanth", label: "Meta WhatsApp Vasanth" },
   { value: "incoming_call", label: "Incoming Call" },
   { value: "suresh_referals", label: "SURESH Referals" },
+  { value: "sridhar_referals", label: "Sridhar Referals" },
   { value: "crm_referals", label: "CRM Referals" },
   { value: "pm_referals", label: "PM Referals" },
   { value: "triner_referals", label: "TRINER Referals" },
@@ -30,6 +31,7 @@ export const LEAD_SOURCE_VALUES = [
 /** Sources where a staff member (from the mentor list) is the referrer. */
 export const STAFF_REFERRAL_SOURCES = [
   "suresh_referals",
+  "sridhar_referals",
   "crm_referals",
   "pm_referals",
   "triner_referals",

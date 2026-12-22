@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSelector } from "react-redux";
+import * as XLSX from "xlsx";
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Filter,
   Globe,
   Loader2,
@@ -12,6 +14,7 @@ import {
   Search,
 } from "lucide-react";
 import axios from "@/axios";
+import useToast from "@/hooks/useToast";
 import withPrivateAuth from "@/components/withPrivateAuth";
 import AssignWebsiteLeadsDialog from "@/components/websiteLeads/AssignWebsiteLeadsDialog";
 import { isManager, isManagerOrSuperAdmin } from "@/lib/dashboardConstants";
@@ -120,6 +123,7 @@ function useDebouncedFilter(value, onDebouncedChange) {
 
 function WebsiteLeadsPage() {
   const user = useSelector((state) => state.userAuth?.user);
+  const { showSuccessToast, showErrorToast } = useToast();
   const canView = isManagerOrSuperAdmin(user?.role);
   const canAssign = isManager(user?.role);
   const [students, setStudents] = useState([]);
@@ -130,6 +134,7 @@ function WebsiteLeadsPage() {
   const [total, setTotal] = useState(0);
   const [unassignedTotal, setUnassignedTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [downloadLoading, setDownloadLoading] = useState(false);
   const [error, setError] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
@@ -139,15 +144,22 @@ function WebsiteLeadsPage() {
   const [debouncedPassoutYear, setDebouncedPassoutYear] = useDebouncedFilter(filters.passoutYear, resetPage);
   const [sortConfig, setSortConfig] = useState({ field: "visitedOn", direction: "desc" });
 
+  const buildFilterParams = useCallback(() => {
+    const params = {};
+    if (assignedFilter) params.assigned = assignedFilter;
+    if (debouncedSearch) params.search = debouncedSearch;
+    if (debouncedPassoutYear) params.year_of_passing = debouncedPassoutYear;
+    if (filters.startDate) params.start_date = filters.startDate;
+    if (filters.endDate) params.end_date = filters.endDate;
+    return params;
+  }, [assignedFilter, debouncedSearch, debouncedPassoutYear, filters.startDate, filters.endDate]);
+
   const fetchList = useCallback(async () => {
     if (!canView) return;
     try {
       setLoading(true);
       setError(null);
-      const params = { page: currentPage, page_size: itemsPerPage };
-      if (assignedFilter) params.assigned = assignedFilter;
-      if (debouncedSearch) params.search = debouncedSearch;
-      if (debouncedPassoutYear) params.year_of_passing = debouncedPassoutYear;
+      const params = { page: currentPage, page_size: itemsPerPage, ...buildFilterParams() };
       const { data } = await axios.get("/website-leads/", { params });
       const payload = data?.data || {};
       setStudents(Array.isArray(payload.items) ? payload.items : []);
@@ -162,7 +174,7 @@ function WebsiteLeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [canView, currentPage, itemsPerPage, assignedFilter, debouncedSearch, debouncedPassoutYear]);
+  }, [canView, currentPage, itemsPerPage, buildFilterParams]);
 
   useEffect(() => {
     fetchList();
@@ -172,6 +184,70 @@ function WebsiteLeadsPage() {
     fetchList();
   };
 
+  const hasDateRange = Boolean(filters.startDate && filters.endDate);
+  const downloadDisabledReason = !hasDateRange
+    ? "Select Start Date and End Date to enable Excel download"
+    : total === 0
+      ? "No website leads match the current filters"
+      : "";
+
+  const handleDownloadExcel = async () => {
+    if (downloadLoading || !canView) return;
+    if (!hasDateRange) {
+      showErrorToast("Please select both Start Date and End Date to download the data.", "top-right", "light");
+      return;
+    }
+    setDownloadLoading(true);
+    try {
+      const params = buildFilterParams();
+      const { data } = await axios.get("/website-leads/export/", { params });
+      const rows = Array.isArray(data?.data?.items) ? data.data.items : [];
+      if (rows.length === 0) {
+        showErrorToast("No website leads found to download for the current filters.", "top-right", "light");
+        return;
+      }
+
+      const sheetRows = rows.map((s, index) => {
+        const badge = getCourseBadge(s.intrested_in);
+        return {
+          Sno: index + 1,
+          Student: s.name || "",
+          Email: s.email || "",
+          Course: badge ? badge.name : s.intrested_in || "",
+          "Assigned To": s.assigned_to_name || "Unassigned",
+          "Mobile Number": s.mobile || "",
+          "Visited On": formatVisitDate(lastVisitOf(s)),
+          State: s.state || "",
+          Status: s.status || "New Leads",
+          Degree: s.qualification || "",
+          "Year of Passing": s.year_of_passing || "",
+          "Present Status": s.present_status || "",
+          "Consent to Contact": s.consent_to_contact ? "Yes" : "No",
+          Questions: s.queries || "",
+          "UTM Source": s.utm_src || "",
+          "UTM Medium": s.utmMedium || "",
+          "UTM Term": s.utmTerm || "",
+          "UTM Campaign": s.utm_campaign || "",
+        };
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(sheetRows);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Website Leads");
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(workbook, `website-leads-${dateStamp}.xlsx`);
+      showSuccessToast(`Downloaded ${rows.length} website leads to Excel.`, "top-right", "light");
+    } catch (err) {
+      showErrorToast(
+        err.response?.data?.detail || err.response?.data?.message || "Failed to download Excel sheet.",
+        "top-right",
+        "light"
+      );
+    } finally {
+      setDownloadLoading(false);
+    }
+  };
+
   const updateFilter = (patch) => {
     setFilters((f) => ({ ...f, ...patch }));
   };
@@ -179,32 +255,16 @@ function WebsiteLeadsPage() {
   const handleDateChange = (field, value) => {
     if (field === "startDate") {
       setFilters((f) => ({ ...f, startDate: value, endDate: f.endDate && value > f.endDate ? "" : f.endDate }));
+      setCurrentPage(1);
     } else if (!filters.startDate || value >= filters.startDate) {
       setFilters((f) => ({ ...f, endDate: value }));
+      setCurrentPage(1);
     }
   };
 
-  // Start/End Date filters apply to the rows of the page currently loaded; search and passout year are server-side.
-  const filteredStudents = useMemo(() => {
-    const start = filters.startDate ? new Date(filters.startDate) : null;
-    const end = filters.endDate ? new Date(filters.endDate) : null;
-    if (end) end.setHours(23, 59, 59, 999);
-
-    return students.filter((s) => {
-      if (start || end) {
-        const last = lastVisitOf(s);
-        if (!last) return false;
-        const d = new Date(last);
-        if (start && d < start) return false;
-        if (end && d > end) return false;
-      }
-      return true;
-    });
-  }, [students, filters.startDate, filters.endDate]);
-
   const sortedStudents = useMemo(() => {
     const dir = sortConfig.direction === "asc" ? 1 : -1;
-    return [...filteredStudents].sort((a, b) => {
+    return [...students].sort((a, b) => {
       let av;
       let bv;
       if (sortConfig.field === "visitedOn") {
@@ -217,7 +277,7 @@ function WebsiteLeadsPage() {
       if (av === bv) return 0;
       return av > bv ? dir : -dir;
     });
-  }, [filteredStudents, sortConfig]);
+  }, [students, sortConfig]);
 
   const handleSort = (field) => {
     setSortConfig((prev) =>
@@ -302,10 +362,28 @@ function WebsiteLeadsPage() {
                 Students who filled the interest form on the website
               </CardDescription>
             </div>
-            <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={handleRefresh} disabled={loading}>
-              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-              Refresh
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 gap-1.5"
+                onClick={handleDownloadExcel}
+                disabled={downloadLoading || loading || total === 0}
+                title={downloadDisabledReason || "Download all website leads matching the current filters"}
+              >
+                {downloadLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                Download Excel
+              </Button>
+              <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={handleRefresh} disabled={loading}>
+                <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+                Refresh
+              </Button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
@@ -405,11 +483,6 @@ function WebsiteLeadsPage() {
               >
                 Clear All Filters
               </Button>
-              {(filters.startDate || filters.endDate) && (
-                <span className="text-xs text-muted-foreground">
-                  Date filters apply to the {students.length} rows on this page.
-                </span>
-              )}
             </div>
           )}
 
