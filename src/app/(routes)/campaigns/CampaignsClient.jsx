@@ -1,12 +1,13 @@
 "use client";
 
 /**
- * Campaigns — manager view of Meta leads (same hierarchy as Meta Ads Manager).
+ * Campaigns — manager Meta inbox (non-technical friendly).
  *
  * Jobs:
- * 1) Needs assigning — Instant Form leads waiting in the queue
- * 2) Browse — Campaign → Ad set → Ad → leads (drill-down + breadcrumb)
- * 3) Duplicate proof — Meta new vs same-phone match vs Graph fetch failed
+ * 1) Needs assigning — Instant Forms still waiting
+ * 2) WhatsApp — chats on connected numbers (incl. organic)
+ * 3) Browse campaigns — Instant Form + WhatsApp Ads only (ads tree)
+ * 4) Repeat enquiries — matched phones, chats across counselors, import errors
  *
  * Assign opens a focused dialog: counselor + SMM source.
  */
@@ -18,12 +19,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import useToast from "@/hooks/useToast";
-import { CheckSquare, Search, Users } from "lucide-react";
+import { CheckSquare, Search, Users, X } from "lucide-react";
 import CampaignsLeadTable from "./CampaignsLeadTable";
 import CampaignsAssignDialog from "./CampaignsAssignDialog";
 import CampaignsStatHeader from "./CampaignsStatHeader";
+import CampaignsDateFilter from "./CampaignsDateFilter";
 import CampaignsBrowseSection from "./CampaignsBrowseSection";
 import CampaignsDuplicateSection from "./CampaignsDuplicateSection";
+import CampaignsWhatsAppSection from "./CampaignsWhatsAppSection";
+import CampaignsPager from "./CampaignsPager";
 
 function daysAgoIso(days) {
   const d = new Date();
@@ -36,15 +40,23 @@ function todayIso() {
   return daysAgoIso(0);
 }
 
-/** UI filter key -> API `channel` value. "whatsapp_organic" has no 1:1 API
- * name of its own; it maps to the plain "whatsapp" channel (as opposed to
- * "whatsapp_any" which also includes whatsapp_ad). */
+function monthStartIso() {
+  const d = new Date();
+  d.setDate(1);
+  d.setHours(12, 0, 0, 0);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Browse is ads-only (Instant Form + WhatsApp Ads). Organic WhatsApp lives
+ * under the WhatsApp tab / Duplicate "By counselor" — never in this tree. */
 const BROWSE_CHANNEL_API = {
-  "": "",
+  "": "ads",
   instant_form: "instant_form",
   whatsapp_ad: "whatsapp_ad",
-  whatsapp_organic: "whatsapp",
 };
+
+/** Matches LeadReassignClient's REASSIGN_PAGE_SIZE so pagination behaves the same everywhere. */
+const LEADS_PAGE_SIZE = 50;
 
 export default function CampaignsClient() {
   const { showErrorToast, showSuccessToast } = useToast();
@@ -66,12 +78,15 @@ export default function CampaignsClient() {
 
   /** "assign" | "whatsapp" | "browse" | "proof" */
   const [mode, setMode] = useState("assign");
+  const [proofInitialView, setProofInitialView] = useState("repeat");
 
-  // Default to a 7-day window, not blank — blank means every fetch (tree,
-  // leads, proof) runs unbounded, which is exactly what "no All time option"
-  // was meant to prevent (Global Constraint).
-  const [dateFrom, setDateFrom] = useState(() => daysAgoIso(6));
+  // Start on the current month for management reporting; all requests remain
+  // date-bounded and the quick day ranges are still available.
+  const [dateFrom, setDateFrom] = useState(() => monthStartIso());
   const [dateTo, setDateTo] = useState(() => todayIso());
+  const [globalLeadSearch, setGlobalLeadSearch] = useState("");
+  const [repeatCount, setRepeatCount] = useState(null);
+  const [multiCounselorCount, setMultiCounselorCount] = useState(null);
 
   const [tree, setTree] = useState({ campaigns: [], totals: {} });
   const [treeLoading, setTreeLoading] = useState(false);
@@ -79,12 +94,10 @@ export default function CampaignsClient() {
   /** Drill path: [] = campaigns, [camp], [camp, adset], [camp, adset, ad] */
   const [path, setPath] = useState([]);
 
-  /** "" | "instant_form" | "whatsapp_ad" | "whatsapp_organic" — Browse Campaigns only. */
+  /** "" | "instant_form" | "whatsapp_ad" — Browse Campaigns only (ads). */
   const [browseChannel, setBrowseChannel] = useState("");
   const [browseTree, setBrowseTree] = useState({ campaigns: [], totals: {} });
   const [browseTreeLoading, setBrowseTreeLoading] = useState(false);
-
-  const [transferCountInput, setTransferCountInput] = useState("");
 
   const [leads, setLeads] = useState([]);
   const [leadsCount, setLeadsCount] = useState(0);
@@ -130,6 +143,38 @@ export default function CampaignsClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canManage, dateParams]);
 
+  const reviewSummaryRequestId = useRef(0);
+  const fetchReviewSummary = useCallback(async () => {
+    if (!canManage) return;
+    const requestId = ++reviewSummaryRequestId.current;
+    const [repeatResult, counselorResult] = await Promise.allSettled([
+      axios.get("/meta/ingest-proof/", {
+        params: {
+          outcome: "matched_existing",
+          page: 1,
+          page_size: 1,
+          ...dateParams,
+        },
+      }),
+      axios.get("/meta/attribution/duplicate-tree/", {
+        params: { channel: "whatsapp", count_only: "true", ...dateParams },
+      }),
+    ]);
+    if (requestId !== reviewSummaryRequestId.current) return;
+    setRepeatCount(
+      repeatResult.status === "fulfilled" ? repeatResult.value.data.count || 0 : null
+    );
+    setMultiCounselorCount(
+      counselorResult.status === "fulfilled"
+        ? counselorResult.value.data.duplicate_count || 0
+        : null
+    );
+    if (repeatResult.status === "rejected" || counselorResult.status === "rejected") {
+      showErrorToast("Some review counts could not be loaded.");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canManage, dateParams]);
+
   // Separate from fetchTree/tree above: the backend computes `totals` from
   // the already channel-filtered queryset, so folding `channel` into the
   // shared fetchTree would corrupt the KPI header and the other tabs' badges
@@ -162,8 +207,9 @@ export default function CampaignsClient() {
     if (mode === "assign") {
       return { channel: "instant_form", queue_only: "true", ...dateParams };
     }
+    // WhatsApp tab loads its own counselor → leads drill; skip shared fetch.
     if (mode === "whatsapp") {
-      return { channel: "whatsapp_any", ...dateParams };
+      return null;
     }
     const camp = path[0];
     const adset = path[1];
@@ -177,15 +223,19 @@ export default function CampaignsClient() {
     return params;
   }, [mode, path, dateParams, browseChannel]);
 
-  /** Leads table only after opening an ad, or when manager asks to view leads at current level. */
-  const [showLeadsAtLevel, setShowLeadsAtLevel] = useState(false);
-  const showLeadsInBrowse =
-    mode === "browse" && (path.length >= 3 || (path.length >= 1 && showLeadsAtLevel));
+  /** Browse leads table only after opening a specific ad. */
+  const showLeadsInBrowse = mode === "browse" && path.length >= 3;
 
   const leadsRequestId = useRef(0);
   const fetchLeads = useCallback(async () => {
     if (!canManage) return;
-    if (mode === "proof") return;
+    if (mode === "proof" || mode === "whatsapp" || !leadQuery) {
+      if (mode === "whatsapp" || mode === "proof") {
+        setLeads([]);
+        setLeadsCount(0);
+      }
+      return;
+    }
     if (mode === "browse" && !showLeadsInBrowse) {
       setLeads([]);
       setLeadsCount(0);
@@ -196,7 +246,7 @@ export default function CampaignsClient() {
     try {
       const params = {
         page: leadsPage,
-        page_size: 50,
+        page_size: LEADS_PAGE_SIZE,
         ...leadQuery,
       };
       if (searchDebounced) params.search = searchDebounced;
@@ -221,6 +271,10 @@ export default function CampaignsClient() {
   }, [fetchTree]);
 
   useEffect(() => {
+    fetchReviewSummary();
+  }, [fetchReviewSummary]);
+
+  useEffect(() => {
     fetchBrowseTree();
   }, [fetchBrowseTree]);
 
@@ -231,8 +285,6 @@ export default function CampaignsClient() {
   useEffect(() => {
     setLeadsPage(1);
     setSelectedIds(new Set());
-    setShowLeadsAtLevel(false);
-    setTransferCountInput("");
   }, [mode, path, searchDebounced, dateFrom, dateTo, browseChannel]);
 
   // A drilled-into campaign/adset node holds its .adsets/.ads array captured
@@ -244,20 +296,13 @@ export default function CampaignsClient() {
 
   const assignableLeads = useMemo(() => leads.filter((l) => l.assignable), [leads]);
 
-  const transferCount = useMemo(() => {
-    const parsed = Number.parseInt(transferCountInput, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-    return Math.min(parsed, assignableLeads.length);
-  }, [transferCountInput, assignableLeads.length]);
-
-  useEffect(() => {
-    if (!transferCountInput) return;
-    if (transferCount <= 0) return;
-    setSelectedIds(new Set(assignableLeads.slice(0, transferCount).map((l) => l.id)));
-  }, [transferCountInput, transferCount, assignableLeads]);
-
   const setPresetDays = (days) => {
     setDateFrom(daysAgoIso(days - 1));
+    setDateTo(todayIso());
+  };
+
+  const setPresetMonth = () => {
+    setDateFrom(monthStartIso());
     setDateTo(todayIso());
   };
 
@@ -345,25 +390,41 @@ export default function CampaignsClient() {
 
   const totals = tree.totals || {};
   const queueCount = totals.queue ?? 0;
-  const totalPages = Math.max(1, Math.ceil(leadsCount / 50));
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 md:px-6">
+    <div className="flex w-full max-w-full flex-1 flex-col gap-5 p-4 sm:p-6 lg:p-8">
       <CampaignsStatHeader
         totals={totals}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-        onDateFromChange={setDateFrom}
-        onDateToChange={setDateTo}
-        onPresetDays={setPresetDays}
+        repeatCount={repeatCount}
+        multiCounselorCount={multiCounselorCount}
+        summaryLoading={treeLoading}
+        onShowCampaigns={() => {
+          setGlobalLeadSearch("");
+          setMode("browse");
+          setPath([]);
+          setBrowseChannel("");
+        }}
+        onShowRepeats={() => {
+          setGlobalLeadSearch("");
+          setProofInitialView("repeat");
+          setMode("proof");
+          setPath([]);
+        }}
+        onShowMultiCounselor={() => {
+          setGlobalLeadSearch("");
+          setProofInitialView("counselor");
+          setMode("proof");
+          setPath([]);
+        }}
       />
 
-      {/* Mode switch */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Main sections + date range */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5">
           <button
             type="button"
             onClick={() => {
+              setGlobalLeadSearch("");
               setMode("assign");
               setPath([]);
             }}
@@ -391,6 +452,7 @@ export default function CampaignsClient() {
           <button
             type="button"
             onClick={() => {
+              setGlobalLeadSearch("");
               setMode("whatsapp");
               setPath([]);
             }}
@@ -415,7 +477,11 @@ export default function CampaignsClient() {
           </button>
           <button
             type="button"
-            onClick={() => setMode("browse")}
+            onClick={() => {
+              setGlobalLeadSearch("");
+              setMode("browse");
+              setPath([]);
+            }}
             className={cn(
               "rounded-md px-3 py-2 text-sm font-medium transition-colors",
               mode === "browse"
@@ -428,6 +494,8 @@ export default function CampaignsClient() {
           <button
             type="button"
             onClick={() => {
+              setGlobalLeadSearch("");
+              setProofInitialView("repeat");
               setMode("proof");
               setPath([]);
             }}
@@ -438,38 +506,82 @@ export default function CampaignsClient() {
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
-            Duplicate proof
+            Repeat enquiries
           </button>
         </div>
+
+        <CampaignsDateFilter
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          onPresetDays={setPresetDays}
+          onPresetMonth={setPresetMonth}
+        />
       </div>
+
+      <div className="relative w-full max-w-lg">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={globalLeadSearch}
+          onChange={(event) => {
+            const value = event.target.value;
+            setGlobalLeadSearch(value);
+            if (value.trim()) setMode("whatsapp");
+          }}
+          placeholder="Find a person by name or mobile"
+          className="h-10 pl-9 pr-9"
+          aria-label="Find a person by name or mobile across all counselors"
+        />
+        {globalLeadSearch ? (
+          <button
+            type="button"
+            onClick={() => setGlobalLeadSearch("")}
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            aria-label="Clear person search"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
+      <p className="-mt-4 text-xs text-muted-foreground">
+        Search checks all counselors and dates, then shows the lead’s source and WhatsApp conversations.
+      </p>
 
       {/* ——— Needs assigning (Instant Forms queue) ——— */}
       {mode === "assign" ? (
         <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-muted-foreground">
-              Instant Form leads still in the Meta queue. Select rows, then assign.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-56">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name or mobile"
-                  className="h-10 pl-8"
-                />
-              </div>
-              <Button
-                type="button"
-                disabled={!assignableSelected.length}
-                onClick={() => setDialogOpen(true)}
-                className="gap-2"
-              >
-                <CheckSquare className="h-4 w-4" />
-                Assign{assignableSelected.length ? ` (${assignableSelected.length})` : ""}
-              </Button>
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+            <span className="text-foreground">
+              <span className="font-semibold tabular-nums">{leadsCount}</span>
+              <span className="ml-1.5 text-muted-foreground">waiting in these dates</span>
+            </span>
+            {queueCount > leadsCount ? (
+              <span className="text-xs text-muted-foreground">
+                All-time backlog <span className="tabular-nums font-medium text-foreground/80">{queueCount}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="relative w-full sm:w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name or mobile"
+                className="h-10 pl-8"
+              />
             </div>
+            <Button
+              type="button"
+              disabled={!assignableSelected.length}
+              onClick={() => setDialogOpen(true)}
+              className="gap-2 disabled:border disabled:border-input disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none"
+            >
+              <CheckSquare className="h-4 w-4" />
+              Assign{assignableSelected.length ? ` (${assignableSelected.length})` : ""}
+            </Button>
           </div>
 
           <CampaignsLeadTable
@@ -483,95 +595,23 @@ export default function CampaignsClient() {
             emptyText="No Instant Form leads waiting. New form submissions will appear here."
           />
 
-          {totalPages > 1 ? (
-            <div className="flex items-center justify-between text-sm text-muted-foreground">
-              <span>
-                Page {leadsPage} of {totalPages}
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={leadsPage <= 1}
-                  onClick={() => setLeadsPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={leadsPage >= totalPages}
-                  onClick={() => setLeadsPage((p) => p + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          <CampaignsPager
+            page={leadsPage}
+            pageSize={LEADS_PAGE_SIZE}
+            count={leadsCount}
+            onPageChange={setLeadsPage}
+            loading={leadsLoading}
+          />
         </section>
       ) : null}
 
-      {/* ——— WhatsApp (already owned by mapped counselor — proof only) ——— */}
+      {/* ——— WhatsApp: counselor → leads + chat ——— */}
       {mode === "whatsapp" ? (
-        <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="max-w-xl text-sm text-muted-foreground">
-              Messages that hit your WhatsApp Business numbers. These already belong to the counselor
-              mapped to that number — no assign step. Ad names appear here when Marketing API access
-              is available.
-            </p>
-            <div className="relative w-full sm:w-56">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name or mobile"
-                className="h-10 pl-8"
-              />
-            </div>
-          </div>
-
-          <CampaignsLeadTable
-            leads={leads}
-            loading={leadsLoading}
-            selectedIds={selectedIds}
-            onToggle={toggleId}
-            onToggleAll={toggleAllAssignable}
-            showAssignCheckbox={false}
-            showOwnerColumn={mode !== "assign"}
-            emptyText="No WhatsApp Meta leads yet. Inbound chats on mapped numbers will show here."
-          />
-
-          {totalPages > 1 ? (
-            <div className="flex items-center justify-between text-sm text-muted-foreground">
-              <span>
-                Page {leadsPage} of {totalPages}
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={leadsPage <= 1}
-                  onClick={() => setLeadsPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={leadsPage >= totalPages}
-                  onClick={() => setLeadsPage((p) => p + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </section>
+        <CampaignsWhatsAppSection
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          searchValue={globalLeadSearch}
+        />
       ) : null}
 
       {/* ——— Browse like Meta ——— */}
@@ -582,12 +622,13 @@ export default function CampaignsClient() {
           leads={leads}
           leadsLoading={leadsLoading}
           leadsCount={leadsCount}
+          leadsPage={leadsPage}
+          leadsPageSize={LEADS_PAGE_SIZE}
+          onLeadsPageChange={setLeadsPage}
           path={path}
           setPath={setPath}
           channel={browseChannel}
           setChannel={setBrowseChannel}
-          showLeadsAtLevel={showLeadsAtLevel}
-          setShowLeadsAtLevel={setShowLeadsAtLevel}
           showLeadsInBrowse={showLeadsInBrowse}
           search={search}
           setSearch={setSearch}
@@ -596,15 +637,21 @@ export default function CampaignsClient() {
           onToggleAll={toggleAllAssignable}
           assignableSelected={assignableSelected}
           assignableLeads={assignableLeads}
-          transferCountInput={transferCountInput}
-          setTransferCountInput={setTransferCountInput}
           onOpenAssignDialog={() => setDialogOpen(true)}
         />
       ) : null}
 
-      {/* ——— Duplicate proof (Meta ingest outcomes) ——— */}
+      {/* ——— Repeat enquiries and other records for manager review ——— */}
       {mode === "proof" ? (
-        <CampaignsDuplicateSection dateFrom={dateFrom} dateTo={dateTo} />
+        <CampaignsDuplicateSection
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          initialView={proofInitialView}
+          onFindContact={(mobile) => {
+            setGlobalLeadSearch(mobile || "");
+            setMode("whatsapp");
+          }}
+        />
       ) : null}
 
       <CampaignsAssignDialog

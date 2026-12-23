@@ -3,7 +3,7 @@
 import { useLayoutEffect } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { usePathname, useRouter } from "next/navigation";
-import { RBAC_CONFIG, LOGIN_ROUTE, DEFAULT_REDIRECT, MANAGER_ONLY_PATHS } from "@/shared/static/rbacConfig";
+import { RBAC_CONFIG, LOGIN_ROUTE, DEFAULT_REDIRECT, MANAGER_ONLY_PATHS, CAMPAIGNS_PATHS } from "@/shared/static/rbacConfig";
 import { logout } from "@/redux/features/user/userAuth";
 import { isSessionExpired, clearLoginAt } from "@/lib/sessionExpiry";
 import { getAccessToken } from "@/lib/authTokens";
@@ -42,7 +42,16 @@ export default function withPrivateAuth(Component) {
         return;
       }
 
-      // 4. Authorization Check (Role-based)
+      // 4. Campaigns / attribution — email allowlist (can_access_campaigns from login)
+      const isCampaignsRoute = CAMPAIGNS_PATHS.some(
+        (path) => pathname === path || pathname.startsWith(`${path}/`)
+      );
+      if (isCampaignsRoute && !user.can_access_campaigns) {
+        router.push(DEFAULT_REDIRECT);
+        return;
+      }
+
+      // 5. Authorization Check (Role-based)
       const allowedPaths = RBAC_CONFIG[userRole] || [];
 
       const isAllowed = allowedPaths.some((path) =>

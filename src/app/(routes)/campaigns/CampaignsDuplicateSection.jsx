@@ -1,371 +1,268 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "@/axios";
 import useToast from "@/hooks/useToast";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { ChevronRight, Loader2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Loader2,
+  MessageCircle,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import { CHANNEL_LABEL } from "./CampaignsLeadTable";
+import CampaignsPager from "./CampaignsPager";
+import CampaignsWhatsAppChat from "./CampaignsWhatsAppChat";
 
-const CHANNEL_FILTERS = [
-  { key: "", label: "All" },
-  { key: "instant_form", label: "Instant Form" },
-  { key: "whatsapp_ad", label: "WhatsApp Ads" },
-  { key: "whatsapp", label: "WhatsApp (organic)" },
+const PAGE_SIZE = 50;
+
+const REVIEW_VIEWS = [
+  { key: "repeat", label: "Repeat enquiries" },
+  { key: "counselor", label: "Chats across counselors" },
+  { key: "errors", label: "Import errors" },
+];
+
+const SOURCE_FILTERS = [
+  { key: "all", label: "All sources", channel: "" },
+  { key: "instant_form", label: "Instant Form", channel: "instant_form" },
+  { key: "whatsapp_ad", label: "WhatsApp Ad", channel: "whatsapp_ad" },
+  { key: "whatsapp", label: "WhatsApp", channel: "whatsapp" },
 ];
 
 function formatWhen(value) {
   if (!value) return "—";
-  const dt = new Date(value);
-  if (Number.isNaN(dt.getTime())) return "—";
-  return dt.toLocaleString("en-IN", {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
+    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
 }
 
-export default function CampaignsDuplicateSection({ dateFrom, dateTo }) {
+export default function CampaignsDuplicateSection({
+  dateFrom,
+  dateTo,
+  initialView = "repeat",
+  onFindContact,
+}) {
   const { showErrorToast, showSuccessToast } = useToast();
+  const [view, setView] = useState(initialView);
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [searchDebounced, setSearchDebounced] = useState("");
+  const [page, setPage] = useState(1);
+  const [rows, setRows] = useState([]);
+  const [count, setCount] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [chatTarget, setChatTarget] = useState(null);
+  const requestIdRef = useRef(0);
 
-  const dateParams = useMemo(() => {
-    const params = {};
-    if (dateFrom) params.date_from = dateFrom;
-    if (dateTo) params.date_to = dateTo;
-    return params;
-  }, [dateFrom, dateTo]);
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
 
-  const [dupChannel, setDupChannel] = useState("");
-  const [dupPath, setDupPath] = useState([]);
-  const [dupTree, setDupTree] = useState({ campaigns: [] });
-  const [dupTreeLoading, setDupTreeLoading] = useState(false);
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearchDebounced(search.trim()), 300);
+    return () => clearTimeout(timeout);
+  }, [search]);
 
-  const [dupEvents, setDupEvents] = useState([]);
-  const [dupEventsLoading, setDupEventsLoading] = useState(false);
+  useEffect(() => {
+    setPage(1);
+  }, [view, sourceFilter, searchDebounced, dateFrom, dateTo]);
 
-  const [importFailures, setImportFailures] = useState([]);
-  const [importFailuresLoading, setImportFailuresLoading] = useState(false);
+  const fetchRows = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    const params = {
+      page,
+      page_size: PAGE_SIZE,
+      ...(dateFrom ? { date_from: dateFrom } : {}),
+      ...(dateTo ? { date_to: dateTo } : {}),
+    };
 
-  const dupTreeRequestId = useRef(0);
-  const fetchDuplicateTree = useCallback(async () => {
-    const requestId = ++dupTreeRequestId.current;
-    setDupTreeLoading(true);
     try {
-      const params = { ...dateParams };
-      if (dupChannel) params.channel = dupChannel;
-      const { data } = await axios.get("/meta/attribution/duplicate-tree/", { params });
-      if (requestId !== dupTreeRequestId.current) return;
-      setDupTree({ campaigns: data.campaigns || [] });
-    } catch (err) {
-      if (requestId !== dupTreeRequestId.current) return;
-      showErrorToast(err.response?.data?.detail || "Could not load duplicate trace.");
-      setDupTree({ campaigns: [] });
+      let data;
+      if (view === "counselor") {
+        ({ data } = await axios.get("/meta/attribution/duplicate-tree/", {
+          params: { ...params, channel: "whatsapp" },
+        }));
+        if (requestId !== requestIdRef.current) return;
+        setRows(data.leads || []);
+        setCount(data.duplicate_count || 0);
+      } else {
+        params.outcome = view === "errors" ? "fetch_failed" : "matched_existing";
+        if (view === "repeat") {
+          const source = SOURCE_FILTERS.find((filter) => filter.key === sourceFilter);
+          if (source?.channel) params.channel = source.channel;
+          if (searchDebounced) params.search = searchDebounced;
+        }
+        ({ data } = await axios.get("/meta/ingest-proof/", { params }));
+        if (requestId !== requestIdRef.current) return;
+        setRows(data.results || []);
+        setCount(data.count || 0);
+      }
+    } catch (error) {
+      if (requestId !== requestIdRef.current) return;
+      showErrorToast(
+        error.response?.data?.detail ||
+          (view === "errors" ? "Could not load import errors." : "Could not load review records.")
+      );
+      setRows([]);
+      setCount(0);
     } finally {
-      if (requestId === dupTreeRequestId.current) setDupTreeLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateParams, dupChannel]);
+  }, [view, sourceFilter, searchDebounced, page, dateFrom, dateTo]);
 
   useEffect(() => {
-    fetchDuplicateTree();
-  }, [fetchDuplicateTree]);
-
-  useEffect(() => {
-    setDupPath([]);
-  }, [dupChannel, dateFrom, dateTo]);
-
-  const camp = dupPath[0];
-  const adset = dupPath[1];
-  const ad = dupPath[2];
-
-  let dupRows = [];
-  let dupLevel = "campaign";
-  if (!camp) {
-    dupLevel = "campaign";
-    dupRows = dupTree.campaigns || [];
-  } else if (!adset) {
-    dupLevel = "adset";
-    dupRows = camp.adsets || [];
-  } else if (!ad) {
-    dupLevel = "ad";
-    dupRows = adset.ads || [];
-  } else {
-    dupLevel = "events";
-  }
-
-  const drillInto = (row) => {
-    if (dupLevel === "campaign") {
-      setDupPath([{ id: row.id, name: row.name, adsets: row.adsets }]);
-    } else if (dupLevel === "adset") {
-      setDupPath([camp, { id: row.id, name: row.name, ads: row.ads }]);
-    } else if (dupLevel === "ad") {
-      setDupPath([camp, adset, { id: row.id, name: row.name }]);
-    }
-  };
-
-  const goBack = () => setDupPath((p) => p.slice(0, -1));
-
-  const dupEventsRequestId = useRef(0);
-  const fetchDuplicateEvents = useCallback(async () => {
-    if (dupPath.length !== 3) {
-      setDupEvents([]);
-      return;
-    }
-    const requestId = ++dupEventsRequestId.current;
-    setDupEventsLoading(true);
-    try {
-      const { data } = await axios.get("/meta/ingest-proof/", {
-        params: {
-          outcome: "matched_existing",
-          campaign_id: camp.id,
-          adset_id: adset.id,
-          ad_id: ad.id,
-          page_size: 100,
-          ...dateParams,
-        },
-      });
-      if (requestId !== dupEventsRequestId.current) return;
-      setDupEvents(data.results || []);
-    } catch (err) {
-      if (requestId !== dupEventsRequestId.current) return;
-      showErrorToast(err.response?.data?.detail || "Could not load duplicate events.");
-      setDupEvents([]);
-    } finally {
-      if (requestId === dupEventsRequestId.current) setDupEventsLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dupPath, dateParams]);
-
-  useEffect(() => {
-    fetchDuplicateEvents();
-  }, [fetchDuplicateEvents]);
-
-  const importFailuresRequestId = useRef(0);
-  const fetchImportFailures = useCallback(async () => {
-    const requestId = ++importFailuresRequestId.current;
-    setImportFailuresLoading(true);
-    try {
-      const { data } = await axios.get("/meta/ingest-proof/", {
-        params: { outcome: "fetch_failed", page_size: 100, ...dateParams },
-      });
-      if (requestId !== importFailuresRequestId.current) return;
-      setImportFailures(data.results || []);
-    } catch (err) {
-      if (requestId !== importFailuresRequestId.current) return;
-      showErrorToast(err.response?.data?.detail || "Could not load import failures.");
-      setImportFailures([]);
-    } finally {
-      if (requestId === importFailuresRequestId.current) setImportFailuresLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateParams]);
-
-  useEffect(() => {
-    fetchImportFailures();
-  }, [fetchImportFailures]);
+    fetchRows();
+  }, [fetchRows]);
 
   const handleRetry = async (eventId) => {
-    let result;
     try {
-      const res = await axios.post(`/meta/webhook-events/${eventId}/retry/`);
-      result = res.data;
-    } catch (err) {
-      showErrorToast(err.response?.data?.detail || "Retry failed.");
-      return;
-    }
-    try {
-      const { data } = await axios.get("/meta/ingest-proof/", {
-        params: { outcome: "fetch_failed", page_size: 100, ...dateParams },
-      });
-      setImportFailures(data.results || []);
-    } catch (err) {
-      showErrorToast(err.response?.data?.detail || "Could not refresh import failures.");
-    }
-    // The retry response is the authoritative post-retry state (Review Focus
-    // #4) — the refetched list is only for the card's display, which the
-    // backend now keeps in sync by excluding resolved raw_events.
-    if (result.error) {
-      showErrorToast(`Still failing: ${result.error}`);
-    } else {
-      showSuccessToast("Import recovered.");
+      const { data } = await axios.post(`/meta/webhook-events/${eventId}/retry/`);
+      await fetchRows();
+      if (data.error) showErrorToast(`Still failing: ${data.error}`);
+      else showSuccessToast("Import recovered.");
+    } catch (error) {
+      showErrorToast(error.response?.data?.detail || "Retry failed.");
     }
   };
+
+  const visibleRows = view === "counselor" ? rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : rows;
 
   return (
     <section className="space-y-4">
-      {/* Channel filter */}
-      <div className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5">
-        {CHANNEL_FILTERS.map((f) => (
-          <button
-            key={f.key || "all"}
-            type="button"
-            onClick={() => setDupChannel(f.key)}
-            className={cn(
-              "rounded-md px-3 py-2 text-sm font-medium transition-colors",
-              dupChannel === f.key
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            {f.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Breadcrumb */}
-      <nav className="flex flex-wrap items-center gap-1 text-sm" aria-label="Duplicate trace path">
-        <button
-          type="button"
-          className={cn(
-            "rounded px-1.5 py-0.5 font-medium",
-            dupPath.length === 0 ? "text-foreground" : "text-muted-foreground hover:text-foreground"
-          )}
-          onClick={() => setDupPath([])}
-        >
-          All campaigns
-        </button>
-        {dupPath.map((node, i) => (
-          <span key={`${node.id}-${i}`} className="flex items-center gap-1">
-            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5" role="tablist" aria-label="Review type">
+          {REVIEW_VIEWS.map((item) => (
             <button
+              key={item.key}
               type="button"
+              role="tab"
+              aria-selected={view === item.key}
+              onClick={() => setView(item.key)}
               className={cn(
-                "max-w-[200px] truncate rounded px-1.5 py-0.5 font-medium",
-                i === dupPath.length - 1
-                  ? "text-foreground"
+                "rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                view === item.key
+                  ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:text-foreground"
               )}
-              onClick={() => setDupPath(dupPath.slice(0, i + 1))}
             >
-              {node.name}
+              {item.label}
             </button>
-          </span>
-        ))}
-      </nav>
+          ))}
+        </div>
+        <span className="text-sm tabular-nums text-muted-foreground">
+          {count.toLocaleString("en-IN")} {view === "counselor" ? "people" : view === "errors" ? "errors" : "enquiry events"}
+        </span>
+      </div>
 
-      {dupPath.length > 0 ? (
-        <Button type="button" variant="ghost" size="sm" className="-ml-2" onClick={goBack}>
-          Back
-        </Button>
-      ) : null}
-
-      {/* Hierarchy list */}
-      {dupLevel !== "events" && dupLevel !== "ad" ? (
-        dupTreeLoading ? (
-          <div className="flex justify-center py-16 text-muted-foreground">
-            <Loader2 className="h-6 w-6 animate-spin" />
+      {view === "repeat" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="max-w-2xl">
+              <h2 className="text-base font-semibold text-foreground">Same phone came in again</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                These enquiries matched a phone number already in the system. The existing lead was kept; no second lead was created.
+              </p>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Filter repeat enquiries"
+                aria-label="Search repeat enquiries by name or mobile"
+                className="h-9 pl-8"
+              />
+            </div>
           </div>
-        ) : !dupRows.length ? (
-          <p className="py-16 text-center text-sm text-muted-foreground">
-            No duplicates in this range.
-          </p>
-        ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-border text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-3">
-                    {dupLevel === "campaign" ? "Campaign" : dupLevel === "adset" ? "Ad set" : "Ad"}
-                  </th>
-                  <th className="px-4 py-3 text-right tabular-nums">Duplicates</th>
-                  <th className="w-10 px-2" />
-                </tr>
-              </thead>
-              <tbody>
-                {dupRows.map((row) => (
-                  <tr
-                    key={row.id || row.name}
-                    className="cursor-pointer border-b border-amber-200/70 last:border-0 hover:bg-amber-50/60"
-                    onClick={() => drillInto(row)}
-                  >
-                    <td className="px-4 py-3.5 font-medium text-foreground">{row.name}</td>
-                    <td className="px-4 py-3.5 text-right tabular-nums text-amber-800">
-                      {row.duplicate_count}
-                    </td>
-                    <td className="px-2 text-muted-foreground">
-                      <ChevronRight className="h-4 w-4" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : null}
 
-      {dupLevel === "ad" ? (
-        !dupRows.length ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">No ads in this ad set.</p>
-        ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-border text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-3">Ad</th>
-                  <th className="px-4 py-3 text-right">Duplicates</th>
-                  <th className="w-10" />
-                </tr>
-              </thead>
-              <tbody>
-                {dupRows.map((row) => (
-                  <tr
-                    key={row.id || row.name}
-                    className="cursor-pointer border-b border-amber-200/70 last:border-0 hover:bg-amber-50/60"
-                    onClick={() => drillInto(row)}
-                  >
-                    <td className="px-4 py-3.5 font-medium">{row.name}</td>
-                    <td className="px-4 py-3.5 text-right tabular-nums text-amber-800">
-                      {row.duplicate_count}
-                    </td>
-                    <td className="px-2 text-muted-foreground">
-                      <ChevronRight className="h-4 w-4" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="Filter repeat enquiries by source">
+            {SOURCE_FILTERS.map((source) => (
+              <button
+                key={source.key}
+                type="button"
+                onClick={() => setSourceFilter(source.key)}
+                className={cn(
+                  "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                  sourceFilter === source.key
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {source.label}
+              </button>
+            ))}
           </div>
-        )
-      ) : null}
 
-      {/* Ad-level duplicate events — read-only, nothing to assign */}
-      {dupLevel === "events" ? (
-        <div className="space-y-3 pt-2">
-          <h2 className="text-sm font-semibold text-foreground">
-            Duplicate events
-            <span className="ml-2 font-normal text-muted-foreground">({dupEvents.length})</span>
-          </h2>
-          {dupEventsLoading ? (
-            <div className="flex items-center justify-center py-16 text-muted-foreground">
+          {loading ? (
+            <div className="flex justify-center py-16 text-muted-foreground">
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
-          ) : !dupEvents.length ? (
-            <p className="px-2 py-12 text-center text-sm text-muted-foreground">
-              No duplicate events under this ad.
+          ) : !rows.length ? (
+            <p className="rounded-xl border border-border bg-card px-4 py-12 text-center text-sm text-muted-foreground">
+              No repeat enquiries in this date range.
             </p>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <table className="w-full text-left text-sm">
+            <div className="overflow-x-auto rounded-xl border border-border bg-card">
+              <table className="w-full min-w-[760px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-border text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-3">Incoming mobile</th>
-                    <th className="px-4 py-3">Matched lead</th>
-                    <th className="px-4 py-3">Owner</th>
+                    <th className="px-4 py-3">Lead</th>
+                    <th className="px-4 py-3">Lead owner</th>
+                    <th className="px-4 py-3">Came in again via</th>
                     <th className="px-4 py-3">When</th>
+                    <th className="w-32 px-4 py-3" />
                   </tr>
                 </thead>
                 <tbody>
-                  {dupEvents.map((row) => (
+                  {rows.map((row) => (
                     <tr key={row.id} className="border-b border-border/70 last:border-0">
-                      <td className="px-4 py-3 tabular-nums text-muted-foreground">
-                        {row.mobile || "—"}
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-foreground">{row.lead_name || "Unnamed lead"}</div>
+                        <div className="mt-0.5 tabular-nums text-xs text-muted-foreground">{row.mobile || "—"}</div>
                       </td>
-                      <td className="px-4 py-3 text-foreground">{row.lead_name || "—"}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{row.owner_name || "—"}</td>
-                      <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">
-                        {formatWhen(row.occurred_at)}
+                      <td className="px-4 py-3">
+                        <div className="text-foreground">{row.current_owner_name || "Unassigned"}</div>
+                        {row.owner_name && row.owner_name !== row.current_owner_name ? (
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            Owner when it came in: {row.owner_name}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-foreground">{CHANNEL_LABEL[row.channel] || row.channel || "Meta"}</div>
+                        <div className="mt-0.5 max-w-sm truncate text-xs text-muted-foreground">
+                          {[
+                            row.meta_campaign_name || (row.meta_campaign_id ? `Campaign ID ${row.meta_campaign_id}` : null),
+                            row.meta_adset_name || (row.meta_adset_id ? `Ad set ID ${row.meta_adset_id}` : null),
+                            row.meta_ad_name || (row.meta_ad_id ? `Ad ID ${row.meta_ad_id}` : null),
+                          ].filter(Boolean).join(" · ") || "Campaign details unavailable"}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatWhen(row.occurred_at)}</td>
+                      <td className="px-4 py-3 text-right">
+                        {row.lead_id && onFindContact ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5"
+                            onClick={() => onFindContact(row.mobile)}
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            View lead
+                          </Button>
+                        ) : <span className="text-xs text-muted-foreground">No lead linked</span>}
                       </td>
                     </tr>
                   ))}
@@ -373,45 +270,144 @@ export default function CampaignsDuplicateSection({ dateFrom, dateTo }) {
               </table>
             </div>
           )}
+          <CampaignsPager page={page} pageSize={PAGE_SIZE} count={count} onPageChange={setPage} loading={loading} />
         </div>
       ) : null}
 
-      {/* Import failures — a flat list, never part of the duplicate hierarchy */}
-      {importFailuresLoading ? null : importFailures.length > 0 ? (
-        <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-4">
-          <h2 className="text-sm font-semibold text-red-800">
-            Import failures
-            <span className="ml-2 font-normal text-red-700">({importFailures.length})</span>
-          </h2>
-          <div className="space-y-2">
-            {importFailures.map((row) => (
-              <div
-                key={row.id}
-                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-red-200 bg-card p-3"
-              >
-                <div className="space-y-0.5">
-                  <div className="text-sm text-foreground">
-                    {formatWhen(row.occurred_at)} ·{" "}
-                    <span className="text-muted-foreground">
-                      {CHANNEL_LABEL[row.channel] || row.channel}
+      {view === "counselor" ? (
+        <div className="space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">People who messaged multiple counselors in this range</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Each person appears once. Open each counselor’s chat to compare the conversations and see who has replied.
+            </p>
+          </div>
+          {loading ? (
+            <div className="flex justify-center py-16 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" /></div>
+          ) : !rows.length ? (
+            <p className="rounded-xl border border-border bg-card px-4 py-12 text-center text-sm text-muted-foreground">
+              No people messaged multiple counselors in this date range.
+            </p>
+          ) : (
+            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+              {visibleRows.map((lead) => (
+                <article key={lead.id} className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-medium text-foreground">{lead.name || "Unnamed lead"}</h3>
+                      <p className="mt-0.5 text-sm tabular-nums text-muted-foreground">{lead.mobile}</p>
+                    </div>
+                    <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-foreground">
+                      {lead.counselor_count || lead.counselors?.length || 0} counselors
                     </span>
                   </div>
-                  <p className="max-w-xl text-xs text-red-700">{row.error || "Graph fetch failed"}</p>
-                </div>
-                {row.raw_event_id ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleRetry(row.raw_event_id)}
-                  >
-                    Retry
-                  </Button>
-                ) : null}
-              </div>
-            ))}
-          </div>
+                  <p className="text-xs text-muted-foreground">
+                    Current lead owner: <span className="font-medium text-foreground">{lead.current_owner?.name || "Unassigned"}</span>
+                    <span className="mx-2">·</span>
+                    First WhatsApp contact in this range: <span className="font-medium text-foreground">{lead.first_wa_contact?.name || "Unknown"}</span>
+                  </p>
+                  <div className="grid gap-2 lg:grid-cols-2">
+                    {(lead.conversations || lead.counselors || []).map((conversation) => (
+                      <div key={conversation.wa_number_id || conversation.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3 py-2.5">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-foreground">
+                            {conversation.counselor_name || conversation.name}
+                            {conversation.number ? (
+                              <span className="ml-2 font-normal text-muted-foreground">{conversation.number}</span>
+                            ) : null}
+                          </p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {conversation.message_count} messages · Last activity {formatWhen(conversation.last_activity_at)}
+                          </p>
+                          <p className={cn("mt-1 text-xs font-medium", conversation.has_replied ? "text-emerald-700" : "text-amber-700")}>
+                            {conversation.has_replied ? "Counselor replied" : "No counselor reply recorded"}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 shrink-0 gap-1.5"
+                          onClick={() => setChatTarget({
+                            lead: {
+                              id: lead.id,
+                              name: lead.name,
+                              mobile: lead.mobile,
+                              meta_channel: "whatsapp",
+                              sales_person_name: lead.current_owner?.name || "",
+                            },
+                            counselorId: conversation.counselor_id || conversation.id,
+                            waNumberId: conversation.wa_number_id,
+                            counselorName: conversation.counselor_name || conversation.name,
+                            number: conversation.number,
+                          })}
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          View chat
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          <CampaignsPager page={page} pageSize={PAGE_SIZE} count={count} onPageChange={setPage} loading={loading} />
         </div>
+      ) : null}
+
+      {view === "errors" ? (
+        <div className="space-y-3">
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-sm text-amber-900">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <p>These Meta imports need attention. Retry after the connection or access issue is fixed.</p>
+          </div>
+          {loading ? (
+            <div className="flex justify-center py-16 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" /></div>
+          ) : !rows.length ? (
+            <p className="rounded-xl border border-border bg-card px-4 py-12 text-center text-sm text-muted-foreground">
+              No import errors in this date range.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {rows.map((row) => (
+                <article key={row.id} className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border bg-card p-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">
+                      {formatWhen(row.occurred_at)} <span className="mx-1 text-muted-foreground">·</span>
+                      {CHANNEL_LABEL[row.channel] || row.channel || "Meta"}
+                    </p>
+                    <p className="mt-1 max-w-2xl break-words text-sm text-muted-foreground">
+                      {row.error || "The enquiry could not be imported."}
+                    </p>
+                    {row.meta_campaign_name || row.meta_ad_name ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {[row.meta_campaign_name, row.meta_ad_name].filter(Boolean).join(" · ")}
+                      </p>
+                    ) : null}
+                  </div>
+                  {row.raw_event_id ? (
+                    <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => handleRetry(row.raw_event_id)}>
+                      <RotateCcw className="h-3.5 w-3.5" /> Retry
+                    </Button>
+                  ) : null}
+                </article>
+              ))}
+            </div>
+          )}
+          <CampaignsPager page={page} pageSize={PAGE_SIZE} count={count} onPageChange={setPage} loading={loading} />
+        </div>
+      ) : null}
+
+      {chatTarget ? (
+        <CampaignsWhatsAppChat
+          lead={chatTarget.lead}
+          counselorId={chatTarget.counselorId}
+          waNumberId={chatTarget.waNumberId}
+          counselorName={chatTarget.counselorName}
+          number={chatTarget.number}
+          onClose={() => setChatTarget(null)}
+        />
       ) : null}
     </section>
   );

@@ -5,12 +5,12 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ChevronRight, Loader2, Search } from "lucide-react";
 import CampaignsLeadTable from "./CampaignsLeadTable";
+import CampaignsPager from "./CampaignsPager";
 
 const CHANNEL_FILTERS = [
-  { key: "", label: "All" },
+  { key: "", label: "All ads" },
   { key: "instant_form", label: "Instant Form" },
   { key: "whatsapp_ad", label: "WhatsApp Ads" },
-  { key: "whatsapp_organic", label: "WhatsApp (organic)" },
 ];
 
 export default function CampaignsBrowseSection({
@@ -19,12 +19,13 @@ export default function CampaignsBrowseSection({
   leads,
   leadsLoading,
   leadsCount,
+  leadsPage,
+  leadsPageSize,
+  onLeadsPageChange,
   path,
   setPath,
   channel,
   setChannel,
-  showLeadsAtLevel,
-  setShowLeadsAtLevel,
   showLeadsInBrowse,
   search,
   setSearch,
@@ -33,8 +34,6 @@ export default function CampaignsBrowseSection({
   onToggleAll,
   assignableSelected,
   assignableLeads,
-  transferCountInput,
-  setTransferCountInput,
   onOpenAssignDialog,
 }) {
   const camp = path[0];
@@ -57,7 +56,6 @@ export default function CampaignsBrowseSection({
   }
 
   const drillInto = (row) => {
-    setShowLeadsAtLevel(false);
     if (browseLevel === "campaign") {
       setPath([{ id: row.id, name: row.name, adsets: row.adsets }]);
     } else if (browseLevel === "adset") {
@@ -94,8 +92,19 @@ export default function CampaignsBrowseSection({
         ))}
       </div>
 
-      {/* Breadcrumb */}
+      {/* Back sits before the root crumb — disabled at top, enabled once drilled in. */}
       <nav className="flex flex-wrap items-center gap-1 text-sm" aria-label="Campaign path">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-8 gap-1 px-2"
+          disabled={path.length === 0}
+          onClick={goBack}
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back
+        </Button>
         <button
           type="button"
           className={cn(
@@ -104,7 +113,11 @@ export default function CampaignsBrowseSection({
           )}
           onClick={() => setPath([])}
         >
-          All campaigns
+          {channel === "instant_form"
+            ? "All Instant Form"
+            : channel === "whatsapp_ad"
+              ? "All WhatsApp Ads"
+              : "All ads"}
         </button>
         {path.map((node, i) => (
           <span key={`${node.id}-${i}`} className="flex items-center gap-1">
@@ -124,31 +137,6 @@ export default function CampaignsBrowseSection({
           </span>
         ))}
       </nav>
-
-      {path.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="ghost" size="sm" className="gap-1 -ml-2" onClick={goBack}>
-            <ArrowLeft className="h-4 w-4" />
-            Back
-          </Button>
-          {path.length < 3 ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setShowLeadsAtLevel(true)}>
-              View leads at this level
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Organic WhatsApp has no campaign/ad attribution at all, so its leads
-          land under "Unattributed / unknown" in the tree below rather than
-          producing an empty tree — explain that every time this filter is
-          active, not only when the tree happens to be empty. */}
-      {channel === "whatsapp_organic" ? (
-        <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          Organic WhatsApp chats aren't linked to an ad — see the WhatsApp tab for the full organic
-          list. Any shown below are grouped under "Unattributed / unknown".
-        </p>
-      ) : null}
 
       {/* Hierarchy list */}
       {browseLevel !== "leads" && browseLevel !== "ad" ? (
@@ -228,49 +216,25 @@ export default function CampaignsBrowseSection({
         )
       ) : null}
 
-      {/* Leads at current drill (campaign / adset / ad) — show when path has selection */}
+      {/* Leads under the selected ad */}
       {showLeadsInBrowse ? (
         <div className="space-y-3 pt-2">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-sm font-semibold text-foreground">
-              Leads here
-              <span className="ml-2 font-normal text-muted-foreground">({leadsCount})</span>
-            </h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-52">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search"
-                  className="h-9 pl-8"
-                />
-              </div>
-              {assignableSelected.length > 0 ? (
-                <Button type="button" size="sm" onClick={onOpenAssignDialog}>
-                  Assign ({assignableSelected.length})
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
-          {assignableLeads.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              <label htmlFor="browse-transfer-count" className="text-xs font-medium text-muted-foreground">
-                Select first N on this page
-              </label>
-              <input
-                id="browse-transfer-count"
-                type="number"
-                min="1"
-                max={assignableLeads.length}
-                value={transferCountInput}
-                onChange={(e) => setTransferCountInput(e.target.value)}
-                className="h-9 w-40 rounded-md border border-input bg-background px-3 py-1 text-sm"
-                placeholder={`Max ${assignableLeads.length}`}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="relative w-full sm:w-52">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search"
+                className="h-9 pl-8"
               />
             </div>
-          ) : null}
+            {assignableSelected.length > 0 ? (
+              <Button type="button" size="sm" onClick={onOpenAssignDialog}>
+                Assign ({assignableSelected.length})
+              </Button>
+            ) : null}
+          </div>
 
           <CampaignsLeadTable
             leads={leads}
@@ -280,6 +244,14 @@ export default function CampaignsBrowseSection({
             onToggleAll={onToggleAll}
             showAssignCheckbox={assignableLeads.length > 0}
             emptyText="No leads under this selection."
+          />
+
+          <CampaignsPager
+            page={leadsPage}
+            pageSize={leadsPageSize}
+            count={leadsCount}
+            onPageChange={onLeadsPageChange}
+            loading={leadsLoading}
           />
         </div>
       ) : null}
