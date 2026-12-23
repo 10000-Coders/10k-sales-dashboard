@@ -36,15 +36,10 @@ export default function AuthTokenSync() {
   }, [dispatch]);
 
   useEffect(() => {
-    if (isLoggedIn && user && !access) {
-      clearTokens();
-      dispatch(clearSession());
-      return;
-    }
     if (access) {
       setTokens({ access });
     }
-  }, [isLoggedIn, user, access, dispatch]);
+  }, [access]);
 
   return null;
 }

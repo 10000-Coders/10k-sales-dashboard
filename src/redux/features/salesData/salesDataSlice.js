@@ -15,7 +15,19 @@ export const fetchSalesPersons = createAsyncThunk(
       return data?.results ?? (Array.isArray(data) ? data : []);
     } catch (err) {
       const status = err.response?.status;
-      if (status === 401 || status === 403) {
+      if (status === 403) {
+        // Counselors can't open the full list, but filters (e.g. Demo students) still need names.
+        // Fall back to the slim list: active people, id + name only.
+        try {
+          const { data } = await axios.get("/persons/dropdown/");
+          return data?.results ?? (Array.isArray(data) ? data : []);
+        } catch (fallbackErr) {
+          return rejectWithValue(
+            fallbackErr.response?.data?.detail || "You don't have permission to view sales persons."
+          );
+        }
+      }
+      if (status === 401) {
         return rejectWithValue(
           err.response?.data?.detail || "You don't have permission to view sales persons."
         );

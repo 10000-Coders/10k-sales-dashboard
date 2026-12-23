@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx-js-style";
 import withPrivateAuth from "@/components/withPrivateAuth";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,10 +41,7 @@ const SEARCH_DEBOUNCE_MS = 2000;
 
 const EXPORT_COLUMNS = [
   { key: "student_name", header: "Student Name", width: 18 },
-  { key: "student_email", header: "Email", width: 28 },
   { key: "student_phonenumber", header: "Phone", width: 14 },
-  { key: "student_branch", header: "Branch", width: 18 },
-  { key: "student_year_of_pass", header: "Year of Pass", width: 12 },
   { key: "payment_status", header: "Payment Status", width: 14 },
   { key: "student_status", header: "Status", width: 14 },
   { key: "sales_person_display", header: "Sales Person", width: 14 },
@@ -59,7 +57,6 @@ const EXPORT_COLUMNS = [
   { key: "body_language", header: "Body Language", width: 14 },
   { key: "real_time_examples", header: "Real Time Examples", width: 18 },
   { key: "feedback", header: "Feedback", width: 28 },
-  { key: "comments", header: "Comments", width: 22 },
   { key: "created_at", header: "Created At", width: 18 },
 ];
 
@@ -131,6 +128,7 @@ function downloadDemoStudentsExcel(rows) {
 
 function DemoStudentsPage() {
   const dispatch = useDispatch();
+  const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const {
     list,
@@ -151,12 +149,29 @@ function DemoStudentsPage() {
 
   const isManagerOrSuper = user?.role === "manager" || user?.role === "super_admin";
   const canManageQr = user?.role !== "counselor";
-  const { persons } = useSalesPersons({ enabled: isManagerOrSuper });
+  // Demo list is shared across all sales roles — filter is available to everyone.
+  const { persons } = useSalesPersons({ enabled: true });
 
-  const [filters, setFilters] = useState(emptyFilters);
-  const [appliedFilters, setAppliedFilters] = useState(emptyFilters);
+  const initialSearch = (searchParams.get("search") || "").trim();
+  const [filters, setFilters] = useState(() => ({
+    ...emptyFilters(),
+    search: initialSearch,
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    ...emptyFilters(),
+    search: initialSearch,
+  }));
   const [page, setPage] = useState(1);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+
+  useEffect(() => {
+    const nextSearch = (searchParams.get("search") || "").trim();
+    setFilters((prev) => (prev.search === nextSearch ? prev : { ...prev, search: nextSearch }));
+    setAppliedFilters((prev) =>
+      prev.search === nextSearch ? prev : { ...prev, search: nextSearch }
+    );
+    setPage(1);
+  }, [searchParams]);
 
   const loadData = useCallback(() => {
     dispatch(fetchDemoStudents({ page, pageSize: DEMO_STUDENTS_PAGE_SIZE, filters: appliedFilters }));
@@ -296,7 +311,7 @@ function DemoStudentsPage() {
             onChange={setFilters}
             onApply={applyFilters}
             onReset={resetFilters}
-            showSalesPersonFilter={isManagerOrSuper}
+            showSalesPersonFilter
             persons={persons}
             trainers={trainers}
             trainersLoading={trainersLoading}
@@ -309,7 +324,6 @@ function DemoStudentsPage() {
             return Math.min(maxPage, p + 1);
           })
         }
-        appliedFilters={appliedFilters}
       />
 
       <DemoClassQrModal
@@ -321,4 +335,18 @@ function DemoStudentsPage() {
   );
 }
 
-export default withPrivateAuth(DemoStudentsPage);
+function DemoStudentsPageWithSuspense() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+      }
+    >
+      <DemoStudentsPage />
+    </Suspense>
+  );
+}
+
+export default withPrivateAuth(DemoStudentsPageWithSuspense);

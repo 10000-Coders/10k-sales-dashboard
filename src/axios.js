@@ -23,7 +23,7 @@ let refreshPromise = null;
 /**
  * Refresh uses HttpOnly cookie (withCredentials). JS never sees the refresh token.
  */
-async function refreshAccessToken() {
+export async function refreshAccessToken() {
   const { data } = await axios.post(
     tokenRefreshUrl,
     {},

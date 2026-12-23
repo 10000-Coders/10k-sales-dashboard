@@ -15,17 +15,21 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft } from "lucide-react";
+import { Loader2, ArrowLeft, Phone, Mail, User, Calendar, Activity, MessageCircle, Circle, Clock, UserPlus, ArrowRightLeft, ExternalLink, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { getInquirySourceLabel } from "@/constants/leadInquirySource";
+import { LEAD_COURSE_VALUES } from "@/constants/leadCourse";
 import {
-  LEAD_STATUS_OPTIONS,
+  LEAD_STATUS_FILTER_OPTIONS,
+  LEAD_STATUS_STYLES,
   LEAD_CALL_OUTCOME_OPTIONS,
-  getLeadStatusSelectClass,
   statusRequiresFollowUp,
 } from "@/constants/leadStatus";
+import { LeadFormDialog } from "@/components/LeadFormDialog";
+import useToast from "@/hooks/useToast";
 
 function getActivityIcon(type) {
   switch (type) {
@@ -43,9 +47,6 @@ function formatActivityDate(d) {
   if (isToday) return safeDate.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
   return safeDate.toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
-
-// Enrolled is not in dropdown – use "Enroll student" button to enroll; status is set when student is created
-const STATUS_OPTIONS = LEAD_STATUS_OPTIONS;
 
 const ACTIVITY_TYPES = [
   { value: "call", label: "Call" },
@@ -69,21 +70,22 @@ export default function LeadDetailClient() {
   const router = useRouter();
   const user = useSelector((state) => state.userAuth?.user);
   const { updateLeadInFollowUpList } = useFollowUp() || {};
+  const { showSuccessToast } = useToast();
   const id = params?.id;
   const [lead, setLead] = useState(null);
   const [activities, setActivities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [statusSaving, setStatusSaving] = useState(false);
-  const [statusError, setStatusError] = useState(null);
   const [activityForm, setActivityForm] = useState({
     activity_type: "call",
     outcome: "",
+    course: "",
     notes: "",
     next_follow_up_at: "",
   });
   const [activitySubmitting, setActivitySubmitting] = useState(false);
   const [activityError, setActivityError] = useState(null);
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
 
   const fetchLead = useCallback(async () => {
     if (!id) return;
@@ -120,36 +122,24 @@ export default function LeadDetailClient() {
     }
   }, [loading, lead, user, router]);
 
-  const handleStatusChange = async (newStatus) => {
-    if (!lead) return;
-    if (lead.status === "enrolled") return;
-    setStatusError(null);
-    if (statusRequiresFollowUp(newStatus) && !lead.next_follow_up_at) {
-      setStatusError("This status needs a next follow-up date — log an activity below with a follow-up date.");
-      return;
-    }
-    setStatusSaving(true);
-    try {
-      await axios.patch(`/leads/${lead.id}/`, { status: newStatus });
-      setLead((prev) => (prev ? { ...prev, status: newStatus } : null));
-    } catch (err) {
-      const data = err.response?.data;
-      setStatusError(data?.next_follow_up_at?.[0] || data?.detail || "Failed to update status.");
-    } finally {
-      setStatusSaving(false);
-    }
-  };
-
   const handleLogActivity = async (e) => {
     e.preventDefault();
     if (!id) return;
     const trimmedNotes = (activityForm.notes || "").trim();
+    if (!trimmedNotes) {
+      setActivityError("Notes are required.");
+      return;
+    }
     if (trimmedNotes.length > 200) {
       setActivityError("Notes must be 200 characters or less.");
       return;
     }
     if (!activityForm.outcome) {
       setActivityError("Select an outcome before logging the activity.");
+      return;
+    }
+    if (activityForm.outcome === "demo_class" && !activityForm.course) {
+      setActivityError("Select a course when outcome is Demo Class.");
       return;
     }
     if (statusRequiresFollowUp(activityForm.outcome) && !activityForm.next_follow_up_at) {
@@ -164,22 +154,53 @@ export default function LeadDetailClient() {
         outcome: activityForm.outcome,
         notes: trimmedNotes,
       };
+      if (activityForm.outcome === "demo_class") {
+        payload.course = activityForm.course;
+      }
       if (activityForm.next_follow_up_at) {
         payload.next_follow_up_at = activityForm.next_follow_up_at;
       }
       const nextFollowUp = activityForm.next_follow_up_at;
-      await axios.post(`/leads/${id}/activities/`, payload);
-      setActivityForm({ activity_type: "call", outcome: "", notes: "", next_follow_up_at: "" });
-      await fetchLead();
+      const loggedOutcome = activityForm.outcome;
+      const { data } = await axios.post(`/leads/${id}/activities/`, payload);
+      if (data?.lead) {
+        setLead(data.lead);
+      } else {
+        await fetchLead();
+      }
+      setActivityForm({
+        activity_type: "call",
+        outcome: "",
+        course: "",
+        notes: "",
+        next_follow_up_at: "",
+      });
       fetchActivities();
       if (updateLeadInFollowUpList && lead?.id) {
         updateLeadInFollowUpList(lead.id, {
           next_follow_up_at: nextFollowUp || null,
+          ...(data?.lead?.status ? { status: data.lead.status } : {}),
         });
+      }
+      if (loggedOutcome === "demo_class") {
+        showSuccessToast(
+          data?.demo?.created
+            ? "Activity logged. Lead added to demo class."
+            : "Activity logged. Today's demo class updated.",
+          "top-right",
+          "light"
+        );
       }
     } catch (err) {
       const data = err.response?.data;
-      setActivityError(data?.next_follow_up_at?.[0] || data?.detail || "Failed to log activity.");
+      const fieldError =
+        data?.outcome?.[0] ||
+        data?.course?.[0] ||
+        data?.next_follow_up_at?.[0] ||
+        data?.notes?.[0] ||
+        data?.activity_type?.[0] ||
+        data?.detail;
+      setActivityError(fieldError || "Failed to log activity.");
     } finally {
       setActivitySubmitting(false);
     }
@@ -227,90 +248,141 @@ export default function LeadDetailClient() {
               </CardTitle>
               <CardDescription>Assigned to {lead.sales_person_name ?? "—"}</CardDescription>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-2">
-                <Label htmlFor="lead-status" className="text-sm text-muted-foreground">Status</Label>
-                {lead.status === "enrolled" ? (
+            <div className="flex min-w-0 flex-col items-end gap-1">
+              <div className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap">
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-sm text-muted-foreground">Status</span>
                   <span
                     className={cn(
-                      "rounded-md border px-3 py-2 text-sm font-medium",
-                      "bg-green-100 text-green-800 border-green-200"
+                      "rounded-full px-3 py-1 text-sm font-medium",
+                      LEAD_STATUS_STYLES[lead.status] ?? "bg-muted text-muted-foreground"
                     )}
                   >
-                    Enrolled
+                    {LEAD_STATUS_FILTER_OPTIONS.find((o) => o.value && o.value === lead.status)?.label ??
+                      (lead.status?.replace(/_/g, " ") || "—")}
                   </span>
-                ) : (
-                  <select
-                    id="lead-status"
-                    value={lead.status}
-                    onChange={(e) => handleStatusChange(e.target.value)}
-                    disabled={statusSaving}
-                    className={cn(
-                      "rounded-md border border-input bg-background px-3 py-2 text-sm font-medium",
-                      getLeadStatusSelectClass(lead.status)
-                    )}
-                  >
-                    {STATUS_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
-                )}
-                {statusSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-              </div>
-              {statusError && <p className="w-full text-xs text-destructive">{statusError}</p>}
-              {lead.status !== "enrolled" && (
+                </div>
                 <Button
-                  onClick={() =>
-                    router.push(
-                      `/students/new?lead=${lead.id}${lead.referral ? `&referral=${lead.referral}` : ""}`
-                    )
-                  }
+                  type="button"
+                  variant="outline"
+                  className="shrink-0 border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700"
+                  onClick={() => setEditDialogOpen(true)}
+                  aria-label={`Update ${lead.name}`}
                 >
-                  <UserPlus className="h-4 w-4" />
-                  Enroll student
+                  <Pencil className="h-4 w-4" />
+                  Update
                 </Button>
-              )}
+                {lead.status !== "enrolled" && (
+                  <>
+                    {lead.status === "demo_class" && lead.mobile ? (
+                      <Button
+                        variant="outline"
+                        type="button"
+                        className="shrink-0"
+                        onClick={() => {
+                          const phone = String(lead.mobile).replace(/\D/g, "");
+                          router.push(
+                            `/demo-students?search=${encodeURIComponent(phone || lead.mobile)}`
+                          );
+                        }}
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        View demo class
+                      </Button>
+                    ) : null}
+                    <Button
+                      className="shrink-0"
+                      onClick={() =>
+                        router.push(
+                          `/students/new?lead=${lead.id}${lead.referral ? `&referral=${lead.referral}` : ""}`
+                        )
+                      }
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      Enroll student
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap gap-6">
-            <div className="flex items-center gap-2 text-muted-foreground">
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
+            <div className="flex items-center gap-2">
               <Phone className="h-4 w-4" />
               <span>{lead.mobile || "—"}</span>
             </div>
             {lead.email ? (
-              <div className="flex items-center gap-2 text-muted-foreground">
+              <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4" />
                 <span>{lead.email}</span>
               </div>
             ) : null}
             {lead.source ? (
-              <span className="text-sm text-muted-foreground">Source: {getInquirySourceLabel(lead.source)}</span>
+              <span>Source: {getInquirySourceLabel(lead.source)}</span>
             ) : null}
-            {(lead.referrer_name || lead.referred_by_name) ? (
-              <span className="text-sm text-muted-foreground">
-                Referred by: {lead.referrer_name || lead.referred_by_name}
-                {(lead.referrer_batch_name || lead.referred_by_batch) ? ` (${lead.referrer_batch_name || lead.referred_by_batch})` : ""}
-              </span>
+            {lead.college_name?.trim() ? (
+              <span>College: {lead.college_name.trim()}</span>
             ) : null}
-            {lead.referral ? (
-              <Link href={`/referrals/${lead.referral}`} className="text-sm text-primary underline underline-offset-2">
-                View referral
-              </Link>
+            {lead.graduation_year ? (
+              <span>Graduation year: {lead.graduation_year}</span>
             ) : null}
           </div>
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Calendar className="h-4 w-4" />
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
+            <span>Interested: {lead.is_interested ? "Yes" : "No"}</span>
+            <span>Agent: {lead.is_agent ? "Yes" : "No"}</span>
+            <span className="inline-flex items-center gap-1">
+              Referral:{" "}
+              {lead.referral ? (
+                <Link
+                  href={`/referrals/${lead.referral}`}
+                  className="text-primary underline underline-offset-2"
+                >
+                  #{lead.referral}
+                </Link>
+              ) : (
+                "—"
+              )}
+            </span>
+            <span>
+              Referred by:{" "}
+              {lead.referred_by_name?.trim() || lead.referrer_name?.trim() || "—"}
+              {(lead.referred_by_batch?.trim() || lead.referrer_batch_name?.trim())
+                ? ` (${lead.referred_by_batch?.trim() || lead.referrer_batch_name?.trim()})`
+                : ""}
+            </span>
+            <span>
+              Created: {lead.created_at ? formatDateTime(lead.created_at) : "—"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
             <span className="flex items-center gap-2">
+              <Calendar className="h-4 w-4" />
               Next follow-up: <FollowUpTimer followUpAt={lead.next_follow_up_at} />
             </span>
-            <span className="ml-2">Last activity: {formatDateTime(lead.last_activity_at)}</span>
+            <span>Last activity: {formatDateTime(lead.last_activity_at)}</span>
           </div>
+
+          {lead.status_history?.length ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <span>Status history:</span>
+              {uniqueStatusHistory(lead.status_history).map((status, index) => (
+                <span key={`${status}-${index}`} className="flex items-center gap-2">
+                  {index > 0 && <span>→</span>}
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium capitalize text-foreground">
+                    {status.replace(/_/g, " ")}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
-      {transferHistory.length > 0 && (
+      {user?.role === "manager" && transferHistory.length > 0 && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -348,12 +420,16 @@ export default function LeadDetailClient() {
             <Activity className="h-5 w-5" />
             Log activity
           </CardTitle>
-          <CardDescription>Record a call or WhatsApp and set outcome.</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleLogActivity} className="space-y-4">
             {activityError && <p className="text-sm text-destructive">{activityError}</p>}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div
+              className={cn(
+                "grid grid-cols-1 gap-3 sm:grid-cols-2",
+                activityForm.outcome === "demo_class" ? "lg:grid-cols-4" : "lg:grid-cols-3"
+              )}
+            >
               <div className="grid gap-1 min-w-0">
                 <Label className="text-xs text-muted-foreground">Type</Label>
                 <select
@@ -370,7 +446,15 @@ export default function LeadDetailClient() {
                 <Label className="text-xs text-muted-foreground">Outcome</Label>
                 <select
                   value={activityForm.outcome}
-                  onChange={(e) => setActivityForm((p) => ({ ...p, outcome: e.target.value }))}
+                  onChange={(e) => {
+                    const outcome = e.target.value;
+                    setActivityForm((p) => ({
+                      ...p,
+                      outcome,
+                      course:
+                        outcome === "demo_class" ? p.course || lead?.course || "" : "",
+                    }));
+                  }}
                   className="flex h-8 w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs"
                 >
                   <option value="" disabled>Select outcome</option>
@@ -379,6 +463,26 @@ export default function LeadDetailClient() {
                   ))}
                 </select>
               </div>
+              {activityForm.outcome === "demo_class" ? (
+                <div className="grid gap-1 min-w-0">
+                  <Label className="text-xs text-muted-foreground">
+                    Course <span className="text-destructive">*</span>
+                  </Label>
+                  <select
+                    value={activityForm.course}
+                    onChange={(e) => setActivityForm((p) => ({ ...p, course: e.target.value }))}
+                    className="flex h-8 w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs"
+                    required
+                  >
+                    <option value="">Select course…</option>
+                    {LEAD_COURSE_VALUES.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
               <div className="grid gap-1 min-w-0">
                 <Label className="text-xs text-muted-foreground">
                   {statusRequiresFollowUp(activityForm.outcome) ? (
@@ -395,13 +499,22 @@ export default function LeadDetailClient() {
                 />
               </div>
             </div>
+            {activityForm.outcome === "demo_class" ? (
+              <p className="text-xs text-muted-foreground">
+                Demo Class outcome also adds this lead to today&apos;s demo class with the selected
+                course.
+              </p>
+            ) : null}
             <div className="grid gap-2">
-              <Label>Notes</Label>
+              <Label>
+                Notes <span className="text-destructive">*</span>
+              </Label>
               <textarea
                 value={activityForm.notes}
                 onChange={(e) => setActivityForm((p) => ({ ...p, notes: e.target.value }))}
-                placeholder="Optional notes (max 200 chars)"
+                placeholder="Add notes (max 200 chars)"
                 rows={3}
+                required
                 className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 maxLength={200}
               />
@@ -477,6 +590,17 @@ export default function LeadDetailClient() {
           )}
         </CardContent>
       </Card>
+
+      <LeadFormDialog
+        open={editDialogOpen}
+        onClose={() => setEditDialogOpen(false)}
+        lead={lead}
+        currentUserId={user?.id}
+        onSuccess={() => {
+          fetchLead();
+          fetchActivities();
+        }}
+      />
     </div>
   );
 }

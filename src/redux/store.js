@@ -7,7 +7,7 @@ import rootReducer from './reducers';
 const persistConfig = {
   key: 'sales-dashboard',
   storage,
-  whitelist: ['userAuth'], // Only persist auth; salesData is transient
+  whitelist: ['userAuth'],
 };
 
 const persistedReducer = persistReducer(persistConfig, rootReducer);

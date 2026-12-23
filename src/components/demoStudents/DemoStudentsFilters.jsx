@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+import SearchableFilterDropdown from "@/components/SearchableFilterDropdown";
 
 const STATUS_OPTIONS = ["New", "Enrolled", "Active", "Not Interested"];
 
@@ -15,13 +16,6 @@ function validateDateRange(fromDate, toDate) {
   if (!fromDate || !toDate) return null;
   if (toDate < fromDate) {
     return "To date cannot be earlier than from date.";
-  }
-  const from = new Date(`${fromDate}T00:00:00`);
-  const to = new Date(`${toDate}T00:00:00`);
-  const maxTo = new Date(from);
-  maxTo.setDate(maxTo.getDate() + 7);
-  if (to > maxTo) {
-    return "Date range cannot be greater than one week.";
   }
   return null;
 }
@@ -65,7 +59,7 @@ export default function DemoStudentsFilters({
           <Input
             type="search"
             className="h-9 pl-9"
-            placeholder="Search by name, email, or phone..."
+            placeholder="Search by name or phone..."
             value={filters.search}
             onChange={(e) => set("search", e.target.value)}
             autoComplete="off"
@@ -98,35 +92,25 @@ export default function DemoStudentsFilters({
           ))}
         </select>
 
-        <select
+        <SearchableFilterDropdown
+          label="Filter by trainer"
+          searchPlaceholder="Search trainer..."
+          allLabel={trainersLoading ? "Loading trainers…" : "All trainers"}
           value={filters.demoTrainer || ""}
-          onChange={(e) => set("demoTrainer", e.target.value)}
-          className={FILTER_CONTROL_CLASS}
-          aria-label="Filter by trainer"
+          options={trainers}
+          onChange={(id) => set("demoTrainer", id)}
           disabled={trainersLoading}
-        >
-          <option value="">{trainersLoading ? "Loading trainers…" : "All trainers"}</option>
-          {trainers.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
+        />
 
         {showSalesPersonFilter ? (
-          <select
+          <SearchableFilterDropdown
+            label="Filter by counselor"
+            searchPlaceholder="Search counselor..."
+            allLabel="All counselors"
             value={filters.salesPerson}
-            onChange={(e) => set("salesPerson", e.target.value)}
-            className={FILTER_CONTROL_CLASS}
-            aria-label="Filter by sales person"
-          >
-            <option value="">All sales persons</option>
-            {persons.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            options={persons}
+            onChange={(id) => set("salesPerson", id)}
+          />
         ) : (
           <div className="hidden lg:block" aria-hidden="true" />
         )}

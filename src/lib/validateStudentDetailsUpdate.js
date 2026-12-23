@@ -1,6 +1,12 @@
 import { normalizeMobile } from "@/lib/studentFormValidations";
 import { validatePaymentOfferedFields } from "@/lib/paymentOffered";
 
+/** The database stores amounts divided by 10; forms work with the full amount. */
+function fullOfferedAmount(stored) {
+  if (stored == null || stored === "") return "";
+  return String(Math.round(Number(stored) * 1000) / 100);
+}
+
 export function studentDetailsFromStudent(student) {
   return {
     student_name: student?.student_name || "",
@@ -8,10 +14,7 @@ export function studentDetailsFromStudent(student) {
     student_mobile: student?.student_mobile || "",
     student_password: student?.password || "",
     course: student?.course || "",
-    payment_offered:
-      student?.payment_offered != null && student?.payment_offered !== ""
-        ? String(student.payment_offered)
-        : "",
+    payment_offered: fullOfferedAmount(student?.payment_offered),
     payment_offered_type: student?.payment_offered_type || "",
     payment_offered_comment: student?.payment_offered_comment || "",
   };
@@ -77,10 +80,7 @@ export function buildStudentDetailsPatch(form, student) {
   }
 
   const offeredRaw = (form.payment_offered ?? "").toString().trim();
-  const prevOffered =
-    student?.payment_offered != null && student?.payment_offered !== ""
-      ? String(student.payment_offered)
-      : "";
+  const prevOffered = fullOfferedAmount(student?.payment_offered);
   const nextOffered = offeredRaw === "" ? "" : String(Number(offeredRaw));
   const prevNormalized = prevOffered === "" ? "" : String(Number(prevOffered));
   const offeredChanged = nextOffered !== prevNormalized;

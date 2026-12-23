@@ -4,6 +4,7 @@ import {Providers} from '@/redux/provider';
 import {ToastContainer} from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { FollowUpProvider } from "@/context/FollowUpProvider";
+import { SalesNotificationProvider } from "@/context/SalesNotificationProvider";
 
 const poppins = Poppins({
   weight: ['700','600', '400'],
@@ -20,8 +21,10 @@ export default function RootLayout({children}) {
       <body className={`${poppins.className} antialiased`}>
         <Providers>
           <FollowUpProvider>
-            <ToastContainer />
-            {children}
+            <SalesNotificationProvider>
+              <ToastContainer />
+              {children}
+            </SalesNotificationProvider>
           </FollowUpProvider>
         </Providers>
       </body>

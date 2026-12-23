@@ -10,12 +10,25 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { formSelectStyles, formSelectMenuPortalTarget } from "@/lib/reactSelectStyles";
 import { Loader2, User, Phone, Mail, Share2, Calendar, Activity, X, AlertCircle, CheckCircle2 } from "lucide-react";
-import { inquirySourceOptionsForValue } from "@/constants/leadInquirySource";
+import { inquirySourceOptionsForValue, STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 import { LEAD_COURSE_VALUES, LEAD_RELATED_VALUES, normalizeLeadRelatedValue } from "@/constants/leadCourse";
 import { LEAD_STATUS_FORM_OPTIONS, statusRequiresFollowUp } from "@/constants/leadStatus";
-import { getAllStudents, getAllBatchNames } from "@/utils/referrialApis";
+import useToast from "@/hooks/useToast";
+import { fetchCollegeNames } from "@/lib/collegeApi";
+import { getAllStudents, getAllBatchNames, getMentors } from "@/utils/referrialApis";
 
 const STATUS_OPTIONS = LEAD_STATUS_FORM_OPTIONS;
+
+// Call-attempt statuses that are not offered when creating or updating a lead.
+const HIDDEN_STATUSES = new Set([
+  "callback",
+  "not_answered",
+  "call_busy",
+  "switch_off",
+  "no_incoming",
+  "out_of_service",
+]);
+const FORM_STATUS_OPTIONS = STATUS_OPTIONS.filter((o) => !HIDDEN_STATUSES.has(o.value));
 
 function normalizeMobile(value) {
   const digits = String(value || "").replace(/\D/g, "");
@@ -36,7 +49,10 @@ const initialForm = {
   referred_by_batch: "",
   status: "",
   course: "",
+  college_name: "",
+  graduation_year: "",
   is_related: "none",
+  is_agent: false,
   next_follow_up_at: "",
 };
 
@@ -44,13 +60,40 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   const isEdit = !!lead;
   const [form, setForm] = useState(initialForm);
   const [submitting, setSubmitting] = useState(false);
+  const { showErrorToast } = useToast();
   const [errors, setErrors] = useState({});
   const [batchOptions, setBatchOptions] = useState([]);
   const [studentOptions, setStudentOptions] = useState([]);
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [studentSearch, setStudentSearch] = useState("");
   const studentSearchDebounceRef = useRef(null);
+  const collegeWrapRef = useRef(null);
+  const [collegeQuery, setCollegeQuery] = useState("");
+  const [collegeOptions, setCollegeOptions] = useState([]);
+  const [collegeLoading, setCollegeLoading] = useState(false);
+  const [collegeOpen, setCollegeOpen] = useState(false);
+  const [collegeFetchError, setCollegeFetchError] = useState("");
   const isFriendSource = (form.source || "").trim().toLowerCase() === "friend";
+  const isStaffReferral = STAFF_REFERRAL_SOURCES.includes(form.source);
+  const [mentors, setMentors] = useState([]);
+
+  useEffect(() => {
+    // The referrer cannot be changed on edit, so the list is only needed for new leads.
+    if (!open || !isStaffReferral || isEdit) return;
+    let cancelled = false;
+    setMentors([]);
+    (async () => {
+      try {
+        const data = await getMentors({ source: form.source });
+        if (!cancelled) setMentors(data);
+      } catch {
+        if (!cancelled) setMentors([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isStaffReferral, isEdit, form.source]);
 
   const batchSelectOptions = useMemo(
     () => batchOptions.map((name) => ({ value: name, label: name })),
@@ -66,7 +109,7 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
     () =>
       studentOptions.map((student) => ({
         value: String(student.id),
-        label: `${student.student_name}${student.batch_name ? ` - ${student.batch_name}` : ""}`,
+        label: student.student_name || "",
       })),
     [studentOptions]
   );
@@ -89,16 +132,63 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
           referred_by_batch: lead.referred_by_batch ?? "",
           status: lead.status ?? "new",
           course: lead.course ?? "",
+          college_name: lead.college_name ?? "",
+          graduation_year:
+            lead.graduation_year != null && lead.graduation_year !== ""
+              ? String(lead.graduation_year)
+              : "",
           is_related: normalizeLeadRelatedValue(lead.is_related),
+          is_agent: Boolean(lead.is_agent),
           next_follow_up_at: lead.next_follow_up_at ? lead.next_follow_up_at.slice(0, 16) : "",
         });
+        setCollegeQuery(lead.college_name ?? "");
       } else {
         setForm(initialForm);
+        setCollegeQuery("");
       }
       setErrors({});
       setStudentSearch("");
+      setCollegeOpen(false);
+      setCollegeOptions([]);
+      setCollegeFetchError("");
     }
   }, [open, lead]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocClick = (e) => {
+      if (!collegeWrapRef.current?.contains(e.target)) setCollegeOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !collegeOpen) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCollegeLoading(true);
+      setCollegeFetchError("");
+      try {
+        const { colleges } = await fetchCollegeNames({
+          search: collegeQuery.trim(),
+          pageSize: 50,
+        });
+        if (!cancelled) setCollegeOptions(colleges);
+      } catch {
+        if (!cancelled) {
+          setCollegeOptions([]);
+          setCollegeFetchError("Could not load colleges. Try again.");
+        }
+      } finally {
+        if (!cancelled) setCollegeLoading(false);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, collegeQuery, collegeOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -182,7 +272,7 @@ export function LeadFormDialog({ open, onClose, lead = null, currentUserId, onSu
   }, [open, isFriendSource, form.referred_by_batch, studentSearch, isEdit, lead]);
 
   const handleChange = (field, value) => {
-    if (field === "source" && String(value || "").trim().toLowerCase() !== "friend") {
+    if (field === "source") {
       setStudentSearch("");
       setForm((prev) => ({
         ...prev,
@@ -205,13 +295,27 @@ const validateForm = () => {
   else if (mobileDigits.length !== 10) nextErrors.mobile = "Mobile must be exactly 10 digits.";
   const email = (form.email || "").trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) nextErrors.email = "Enter a valid email.";
-  if (isFriendSource && !email) nextErrors.email = "Email is required for Friend source.";
   if (!(form.source || "").trim()) nextErrors.source = "Source is required.";
   if (isFriendSource) {
     if (!(form.referred_by_batch || "").trim()) nextErrors.referred_by_batch = "Batch is required.";
     if (!form.referrer) nextErrors.referrer = "Student name is required.";
   }
+  // Older referral leads may have no name, so only require it for new ones.
+  if (isStaffReferral && !isEdit && !form.referred_by_name) {
+    nextErrors.referred_by_name = "Referrer name is required.";
+  }
   if (!(form.status || "").trim()) nextErrors.status = "Status is required.";
+  if (form.status === "demo_class" && !(form.course || "").trim()) {
+    nextErrors.course = "Course is required for Demo Class.";
+  }
+  const graduationYearRaw = String(form.graduation_year ?? "").trim();
+  if (graduationYearRaw) {
+    const year = Number(graduationYearRaw);
+    if (!Number.isInteger(year)) nextErrors.graduation_year = "Year must be a number (YYYY).";
+    else if (year < 1990 || year > 2035) {
+      nextErrors.graduation_year = "Year must be between 1990 and 2035.";
+    }
+  }
    if (form.next_follow_up_at) {
      const dt = new Date(form.next_follow_up_at);
      if (isNaN(dt.getTime())) nextErrors.next_follow_up_at = "Enter a valid date/time.";
@@ -231,12 +335,24 @@ const validateForm = () => {
       // Source dropdown is disabled on edit; still send existing value so PUT keeps it.
       source: (form.source || "").trim(),
       course: (form.course || "").trim(),
+      college_name: (form.college_name || "").trim(),
+      graduation_year: String(form.graduation_year ?? "").trim()
+        ? Number(form.graduation_year)
+        : null,
       is_related: normalizeLeadRelatedValue(form.is_related),
+      is_agent: Boolean(form.is_agent),
     };
     if (isFriendSource) {
       payload.referrer = form.referrer ? Number(form.referrer) : null;
       payload.referred_by_name = (form.referred_by_name || "").trim();
       payload.referred_by_batch = (form.referred_by_batch || "").trim();
+    } else if (isStaffReferral) {
+      // For staff referrals, referred_by_batch holds the referrer's role.
+      // On edit the referrer is not sent, so the saved value stays as it is.
+      if (!isEdit) {
+        payload.referred_by_name = (form.referred_by_name || "").trim();
+        payload.referred_by_batch = (form.referred_by_batch || "").trim();
+      }
     } else {
       payload.referred_by_name = "";
       payload.referred_by_batch = "";
@@ -276,7 +392,8 @@ const validateForm = () => {
         }
         setErrors(normalized);
       } else {
-        setErrors({ submit: data?.detail || "Something went wrong." });
+        const detail = Array.isArray(data?.detail) ? data.detail[0] : data?.detail;
+        showErrorToast(detail || "Something went wrong.");
       }
     } finally {
       setSubmitting(false);
@@ -391,15 +508,15 @@ const validateForm = () => {
                     ))}
                   </select>
                 </div>
-                {isEdit ? (
-                  <p className="text-[10px] font-medium text-muted-foreground uppercase">Source cannot be changed when updating a lead</p>
-                ) : errors.source ? (
+                {!isEdit && errors.source ? (
                   <p className="text-[10px] font-bold text-destructive uppercase">{errors.source}</p>
                 ) : null}
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="course" className="text-xs font-semibold text-gray-700 uppercase">Interested Course</Label>
+                <Label htmlFor="course" className="text-xs font-semibold text-gray-700 uppercase">
+                  Interested Course{form.status === "demo_class" && <span className="text-destructive"> *</span>}
+                </Label>
                 <select
                   id="course"
                   value={form.course}
@@ -409,7 +526,7 @@ const validateForm = () => {
                     errors.course ? "border-destructive" : "border-input"
                   )}
                 >
-                  <option value="">Select course (optional)</option>
+                  <option value="">{form.status === "demo_class" ? "Select course…" : "Select course (optional)"}</option>
                   {LEAD_COURSE_VALUES.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
@@ -417,6 +534,90 @@ const validateForm = () => {
                   ))}
                 </select>
                 {errors.course && <p className="text-[10px] font-bold text-destructive uppercase">{errors.course}</p>}
+              </div>
+
+              <div className="relative grid gap-2 md:col-span-2" ref={collegeWrapRef}>
+                <Label htmlFor="college_name" className="text-xs font-semibold text-gray-700 uppercase">
+                  College Name
+                </Label>
+                <Input
+                  id="college_name"
+                  value={collegeQuery}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setCollegeQuery(v);
+                    setForm((prev) => ({ ...prev, college_name: "" }));
+                    setCollegeOpen(true);
+                    if (errors.college_name) {
+                      setErrors((prev) => ({ ...prev, college_name: undefined }));
+                    }
+                  }}
+                  onFocus={() => setCollegeOpen(true)}
+                  placeholder="Search and select college name"
+                  autoComplete="off"
+                  className={cn("h-11", errors.college_name && "border-destructive ring-destructive")}
+                />
+                {collegeOpen && (
+                  <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-auto rounded-md border bg-background shadow-md">
+                    {collegeLoading ? (
+                      <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Loading colleges…
+                      </div>
+                    ) : collegeFetchError ? (
+                      <p className="px-3 py-2 text-sm text-destructive">{collegeFetchError}</p>
+                    ) : collegeOptions.length === 0 ? (
+                      <p className="px-3 py-2 text-sm text-muted-foreground">No colleges found</p>
+                    ) : (
+                      collegeOptions.map((college) => (
+                        <button
+                          key={college.id}
+                          type="button"
+                          className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
+                          onClick={() => {
+                            const name = college.college_name || "";
+                            setCollegeQuery(name);
+                            setForm((prev) => ({ ...prev, college_name: name }));
+                            setCollegeOpen(false);
+                            if (errors.college_name) {
+                              setErrors((prev) => ({ ...prev, college_name: undefined }));
+                            }
+                          }}
+                        >
+                          <span className="font-medium">{college.college_name}</span>
+                          {college.college_code ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {college.college_code}
+                            </span>
+                          ) : null}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+                {errors.college_name && (
+                  <p className="text-[10px] font-bold text-destructive uppercase">{errors.college_name}</p>
+                )}
+              </div>
+
+              <div className="grid gap-2">
+                <Label htmlFor="graduation_year" className="text-xs font-semibold text-gray-700 uppercase">
+                  Graduation Year
+                </Label>
+                <Input
+                  id="graduation_year"
+                  type="number"
+                  inputMode="numeric"
+                  min={1990}
+                  max={2035}
+                  placeholder="e.g. 2024"
+                  value={form.graduation_year}
+                  onChange={(e) => handleChange("graduation_year", e.target.value)}
+                  className={cn("h-11", errors.graduation_year && "border-destructive ring-destructive")}
+                />
+                {errors.graduation_year && (
+                  <p className="text-[10px] font-bold text-destructive uppercase">{errors.graduation_year}</p>
+                )}
               </div>
 
               <div className="grid gap-2">
@@ -434,6 +635,61 @@ const validateForm = () => {
                   ))}
                 </select>
               </div>
+
+              <div className="grid gap-2">
+                <Label htmlFor="is_agent" className="text-xs font-semibold text-gray-700 uppercase">Is this ai calling agent lead</Label>
+                <select
+                  id="is_agent"
+                  value={form.is_agent ? "true" : "false"}
+                  onChange={(e) => handleChange("is_agent", e.target.value === "true")}
+                  className="flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  <option value="false">No</option>
+                  <option value="true">Yes</option>
+                </select>
+              </div>
+
+              {isStaffReferral && (
+                <div className="grid gap-2">
+                  <Label htmlFor="staff_referrer" className="text-xs font-semibold text-gray-700 uppercase">Referred By *</Label>
+                  <Select
+                    inputId="staff_referrer"
+                    options={mentors.map((m) => ({ value: m.id, label: `${m.name} (${m.role})`, mentor: m }))}
+                    value={
+                      form.referred_by_name
+                        ? {
+                            value: form.referred_by_name,
+                            label: form.referred_by_batch
+                              ? `${form.referred_by_name} (${form.referred_by_batch})`
+                              : form.referred_by_name,
+                          }
+                        : null
+                    }
+                    onChange={(option) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        referred_by_name: option?.mentor.name || "",
+                        referred_by_batch: option?.mentor.role || "",
+                      }));
+                      setErrors((prev) => ({ ...prev, referred_by_name: undefined }));
+                    }}
+                    styles={formSelectStyles}
+                    isSearchable
+                    isClearable={!isEdit}
+                    isDisabled={isEdit}
+                    openMenuOnFocus
+                    placeholder="select name"
+                    menuPortalTarget={formSelectMenuPortalTarget}
+                    menuPosition="fixed"
+                    noOptionsMessage={() => "No mentor found"}
+                  />
+                  {isEdit ? (
+                    <p className="text-[10px] font-medium text-muted-foreground uppercase">Referrer cannot be changed when updating a lead</p>
+                  ) : errors.referred_by_name ? (
+                    <p className="text-[10px] font-bold text-destructive uppercase">{errors.referred_by_name}</p>
+                  ) : null}
+                </div>
+              )}
 
               {isFriendSource && (
                 <>
@@ -538,9 +794,15 @@ const validateForm = () => {
                       errors.status ? "border-destructive" : "border-input"
                     )}
                   >
-                    {STATUS_OPTIONS.map((s) => (
+                    {FORM_STATUS_OPTIONS.map((s) => (
                       <option key={s.value} value={s.value}>{s.label}</option>
                     ))}
+                    {/* A lead already on a hidden status still shows it, but it cannot be picked. */}
+                    {HIDDEN_STATUSES.has(lead?.status) && (
+                      <option value={lead.status} disabled>
+                        {STATUS_OPTIONS.find((s) => s.value === lead.status)?.label}
+                      </option>
+                    )}
                   </select>
                 )}
                 {errors.status && <p className="text-[10px] font-bold text-destructive uppercase">{errors.status}</p>}

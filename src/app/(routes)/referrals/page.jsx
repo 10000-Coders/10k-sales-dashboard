@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Loader2, Search, Share2, UserPlus, BarChart3, X, Layers } from "lucide-react";
 import { cn } from "@/lib/utils";
 import withPrivateAuth from "@/components/withPrivateAuth";
+import SearchableFilterDropdown from "@/components/SearchableFilterDropdown";
 
 function isManager(role) {
   return role === "manager";
@@ -309,18 +310,15 @@ function ReferralsPage() {
               ))}
             </select>
             {isManagerRole && (
-              <select
+              <SearchableFilterDropdown
+                label="Filter by counselor"
+                searchPlaceholder="Search counselor..."
+                allLabel="All counselors"
                 value={filterAssignedTo}
-                onChange={(e) => setFilterAssignedTo(e.target.value)}
-                className={cn(
-                  "h-9 min-w-[180px] rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                )}
-              >
-                <option value="">All counselors</option>
-                {persons.map((p) => (
-                  <option key={p.id} value={String(p.id)}>{p.name}</option>
-                ))}
-              </select>
+                options={persons}
+                onChange={setFilterAssignedTo}
+                className="w-auto min-w-[200px]"
+              />
             )}
             <input
               type="date"

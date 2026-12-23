@@ -23,12 +23,19 @@ import {
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { LeadFormDialog } from "@/components/LeadFormDialog";
-import { Loader2, UserPlus, Pencil, Phone, Mail, Search, ChevronDown, ChevronLeft, ChevronRight, Upload, ArrowRightLeft, BarChart3 } from "lucide-react";
-import { LEAD_STATUS_FILTER_OPTIONS, LEAD_STATUS_STYLES } from "@/constants/leadStatus";
-import { getInquirySourceLabel, LEAD_SOURCE_FILTER_OPTIONS } from "@/constants/leadInquirySource";
+import SearchableFilterDropdown from "@/components/SearchableFilterDropdown";
+import { Loader2, UserPlus, Pencil, Phone, Search, ChevronDown, ChevronLeft, ChevronRight, Upload, ArrowRightLeft, BarChart3 } from "lucide-react";
+import {
+  LEAD_STATUS_FILTER_OPTIONS,
+  LEAD_STATUS_STYLES,
+  getCallOutcomeLabel,
+} from "@/constants/leadStatus";
+import { getInquirySourceLabel, LEAD_SOURCE_FILTER_OPTIONS, STAFF_REFERRAL_SOURCES } from "@/constants/leadInquirySource";
 import {
   LEAD_COURSE_FILTER_OPTIONS,
   LEAD_IS_RELATED_FILTER_OPTIONS,
+  LEAD_IS_AGENT_FILTER_OPTIONS,
+  LEAD_IS_INTERESTED_FILTER_OPTIONS,
   getLeadCourseLabel,
   getLeadRelatedLabel,
   LEAD_RELATED_BADGE_STYLES,
@@ -39,10 +46,13 @@ import { cn } from "@/lib/utils";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import { saveLeadsFiltersQuery } from "@/lib/leadsFiltersUrl";
+import { uniqueStatusHistory } from "@/lib/leadStatusHistory";
+import { fetchCollegeNames } from "@/lib/collegeApi";
 import * as XLSX from "xlsx";
 import useToast from "@/hooks/useToast";
 
 /** Only Manager sees all leads; Admin and Counselor see only their own. */
+import { getMentors } from "@/utils/referrialApis";
 import withPrivateAuth from "@/components/withPrivateAuth";
 
 function parseCsvParam(value) {
@@ -68,12 +78,26 @@ let leadsCache = { key: null, data: null, pagination: null, at: 0 };
 let leadsFetchPromise = null;
 let leadsFetchCacheKey = null;
 const LEADS_CACHE_MS = 5000;
-const LEADS_PAGE_SIZE = 100;
+const LEADS_PAGE_SIZE = 40;
+/** Same delay for text/number filters (search, graduation year) before refetching leads. */
+const LEADS_FILTER_DEBOUNCE_MS = 3000;
+/** Shorter delay only for the college autocomplete API while typing in the dropdown. */
+const COLLEGE_OPTIONS_DEBOUNCE_MS = 300;
 
 const STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS;
+const HISTORY_STATUS_OPTIONS = LEAD_STATUS_FILTER_OPTIONS.map((o) =>
+  o.value ? { value: o.value, label: `Ever: ${o.label}` } : { value: "", label: "All status history" }
+);
 const SOURCE_OPTIONS = LEAD_SOURCE_FILTER_OPTIONS.filter((o) => o.value);
 const COURSE_OPTIONS = LEAD_COURSE_FILTER_OPTIONS.filter((o) => o.value);
 const IS_RELATED_OPTIONS = LEAD_IS_RELATED_FILTER_OPTIONS;
+const IS_AGENT_OPTIONS = LEAD_IS_AGENT_FILTER_OPTIONS;
+const IS_INTERESTED_OPTIONS = LEAD_IS_INTERESTED_FILTER_OPTIONS;
+const IS_TRANSFERRED_OPTIONS = [
+  { value: "", label: "All transfers" },
+  { value: "true", label: "Transferred" },
+  { value: "false", label: "Not transferred" },
+];
 
 function formatDate(d) {
   const dt = d ? new Date(d) : new Date();
@@ -88,13 +112,104 @@ function formatDateTime(d) {
   return dt.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-const ACTIVITY_TYPE_LABELS = { call: "Call", whatsapp: "WhatsApp" };
-
-const LEAD_TABLE_HEAD =
-  "h-9 whitespace-nowrap !p-0 px-2 py-2 text-left align-middle text-[10px] font-medium uppercase tracking-wide text-muted-foreground";
-const LEAD_TABLE_CELL = "!p-0 px-2 py-2.5 align-middle text-[10px] leading-snug";
 const FILTER_SELECT_CLASS =
   "h-9 rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function CounselorFilterDropdown({
+  label,
+  allLabel,
+  value,
+  onChange,
+  persons,
+  open,
+  onOpenChange,
+  dropdownRef,
+  search,
+  onSearchChange,
+  minWidth = "min-w-[180px]",
+}) {
+  const selectedPerson = persons.find((p) => String(p.id) === value);
+  const filteredPersons = search.trim()
+    ? persons.filter((p) =>
+        (p.name || "").toLowerCase().includes(search.toLowerCase())
+      )
+    : persons;
+
+  return (
+    <div className={cn("relative", minWidth)} ref={dropdownRef}>
+      <button
+        type="button"
+        onClick={() => onOpenChange(!open)}
+        className={cn(
+          "flex h-9 w-full items-center justify-between gap-2",
+          FILTER_SELECT_CLASS
+        )}
+        aria-label={label}
+        aria-expanded={open}
+      >
+        <span className="truncate text-left">
+          {selectedPerson ? selectedPerson.name : allLabel}
+        </span>
+        <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[220px] rounded-md border border-input bg-white shadow-md dark:bg-slate-900">
+          <div className="p-2 border-b border-input">
+            <Input
+              type="search"
+              placeholder="Search counselor..."
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              className="h-8 text-sm"
+              autoFocus
+            />
+          </div>
+          <ul className="max-h-[240px] overflow-auto py-1">
+            <li>
+              <button
+                type="button"
+                className={cn(
+                  "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                  !value && "bg-slate-100 dark:bg-slate-800 font-medium"
+                )}
+                onClick={() => {
+                  onChange("");
+                  onOpenChange(false);
+                  onSearchChange("");
+                }}
+              >
+                {allLabel}
+              </button>
+            </li>
+            {filteredPersons.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  className={cn(
+                    "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
+                    value === String(p.id) && "bg-slate-100 dark:bg-slate-800 font-medium"
+                  )}
+                  onClick={() => {
+                    onChange(String(p.id));
+                    onOpenChange(false);
+                    onSearchChange("");
+                  }}
+                >
+                  {p.name}
+                </button>
+              </li>
+            ))}
+            {filteredPersons.length === 0 && (
+              <li className="px-3 py-4 text-center text-sm text-muted-foreground">
+                No match
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function LeadMultiSelectFilter({
   id,
@@ -178,28 +293,106 @@ function LeadsPageInner() {
   const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const isManagerRole = isManager(user?.role);
-  const { persons, refetch: refetchPersons } = useSalesPersons({ enabled: isManagerRole });
+  const { persons: managerPersons, refetch: refetchPersons } = useSalesPersons({
+    enabled: isManagerRole,
+  });
   const { setUpcomingFollowUpsFromLeads } = useFollowUp();
-  const { showSuccessToast, showErrorToast } = useToast();
+  const { showSuccessToast, showErrorToast, showWarningToast } = useToast();
+  const [dropdownPersons, setDropdownPersons] = useState([]);
   const [leads, setLeads] = useState([]);
+  const unreadToastShownForUserRef = useRef(null);
+  // Managers use full persons list; counselors use slim dropdown for "Transfer from"
+  const persons = isManagerRole ? managerPersons : dropdownPersons;
   const [loading, setLoading] = useState(true);
   const [downloadLoading, setDownloadLoading] = useState(false);
   const [error, setError] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingLead, setEditingLead] = useState(null);
   const [filterStatus, setFilterStatus] = useState(() => searchParams.get("status") || "");
+  const [filterHistoryStatus, setFilterHistoryStatus] = useState(
+    () => searchParams.get("history_status") || ""
+  );
   const [filterSources, setFilterSources] = useState(() => parseCsvParam(searchParams.get("source")));
   const [filterCourses, setFilterCourses] = useState(() => parseCsvParam(searchParams.get("course")));
+  const [filterReferrer, setFilterReferrer] = useState(() => searchParams.get("referred_by") || "");
+  const [referrerOptions, setReferrerOptions] = useState([]);
+  // The referrer filter appears when every selected source is a staff referral source.
+  const referralSource =
+    filterSources.length && filterSources.every((source) => STAFF_REFERRAL_SOURCES.includes(source))
+      ? filterSources.join(",")
+      : "";
+  const showReferrerFilter = Boolean(referralSource);
+  const activeReferrer = showReferrerFilter ? filterReferrer : "";
+
+  useEffect(() => {
+    if (!referralSource) return;
+    let cancelled = false;
+    setReferrerOptions([]);
+    (async () => {
+      try {
+        const mentors = await getMentors({ source: referralSource, referred_only: true });
+        // The filter matches on the saved name, so list each name once with its role(s).
+        const rolesByName = new Map();
+        for (const m of mentors) {
+          rolesByName.set(m.name, [...(rolesByName.get(m.name) || []), m.role]);
+        }
+        const options = [...rolesByName].map(([name, roles]) => ({
+          id: name,
+          name: `${name} (${roles.join(", ")})`,
+        }));
+        if (!cancelled) setReferrerOptions(options);
+      } catch {
+        if (!cancelled) setReferrerOptions([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [referralSource]);
   const [filterIsRelated, setFilterIsRelated] = useState(() => searchParams.get("is_related") || "");
+  const [filterIsAgent, setFilterIsAgent] = useState(() => searchParams.get("is_agent") || "");
+  const [filterIsInterested, setFilterIsInterested] = useState(
+    () => searchParams.get("is_interested") || "",
+  );
   const [filterPerson, setFilterPerson] = useState(() => searchParams.get("person") || "");
+  const [filterIsTransferred, setFilterIsTransferred] = useState(
+    () => searchParams.get("is_transferred") || "",
+  );
+  const [filterTransferredFrom, setFilterTransferredFrom] = useState(
+    () => searchParams.get("transferred_from") || "",
+  );
+  const [filterTransferredTo, setFilterTransferredTo] = useState(
+    () => searchParams.get("transferred_to") || "",
+  );
+  const [filterTransferBatch, setFilterTransferBatch] = useState(
+    () => searchParams.get("transfer_batch") || "",
+  );
   const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get("date_to") || "");
+  const [filterCollegeName, setFilterCollegeName] = useState(
+    () => searchParams.get("college_name") || ""
+  );
+  const [graduationYearQuery, setGraduationYearQuery] = useState(
+    () => searchParams.get("graduation_year") || ""
+  );
+  const [filterGraduationYear, setFilterGraduationYear] = useState(
+    () => searchParams.get("graduation_year") || ""
+  );
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [searchDebounce, setSearchDebounce] = useState(() => searchParams.get("q") || "");
   const [counselorDropdownOpen, setCounselorDropdownOpen] = useState(false);
+  const [transferredFromDropdownOpen, setTransferredFromDropdownOpen] = useState(false);
+  const [transferredToDropdownOpen, setTransferredToDropdownOpen] = useState(false);
   const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false);
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [counselorSearch, setCounselorSearch] = useState("");
+  const [transferredFromSearch, setTransferredFromSearch] = useState("");
+  const [transferredToSearch, setTransferredToSearch] = useState("");
+  const [collegeQuery, setCollegeQuery] = useState(() => searchParams.get("college_name") || "");
+  const [collegeOptions, setCollegeOptions] = useState([]);
+  const [collegeOpen, setCollegeOpen] = useState(false);
+  const [collegeLoading, setCollegeLoading] = useState(false);
+  const [collegeFetchError, setCollegeFetchError] = useState("");
   const [page, setPage] = useState(() => parsePageParam(searchParams.get("page")));
   const [pagination, setPagination] = useState({
     count: 0,
@@ -208,12 +401,15 @@ function LeadsPageInner() {
     total_pages: 0,
   });
   const counselorDropdownRef = useRef(null);
+  const transferredFromDropdownRef = useRef(null);
+  const transferredToDropdownRef = useRef(null);
   const sourceDropdownRef = useRef(null);
   const courseDropdownRef = useRef(null);
+  const collegeFilterRef = useRef(null);
   const skipPageResetRef = useRef(true);
   const skipUrlSyncRef = useRef(true);
-
-  const selectedPerson = persons.find((p) => String(p.id) === filterPerson);
+  /** Tracks last query applied from URL so notification clicks refresh filters while on /leads. */
+  const lastAppliedSearchParamsRef = useRef(searchParams.toString());
 
   const getSalesPersonName = useCallback(
     (lead) => {
@@ -223,18 +419,75 @@ function LeadsPageInner() {
     },
     [persons]
   );
-  const filteredPersons = counselorSearch.trim()
-    ? persons.filter(
-        (p) =>
-          (p.name || "").toLowerCase().includes(counselorSearch.toLowerCase()) ||
-          (p.email || "").toLowerCase().includes(counselorSearch.toLowerCase())
-      )
-    : persons;
+
+  useEffect(() => {
+    if (isManagerRole || !user?.id) {
+      setDropdownPersons([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get("/persons/dropdown/");
+        if (!cancelled) {
+          setDropdownPersons(Array.isArray(data) ? data : []);
+        }
+      } catch {
+        if (!cancelled) setDropdownPersons([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isManagerRole, user?.id]);
+
+  // Counselor: toast once per leads-page visit if unread notifications exist
+  useEffect(() => {
+    if (isManagerRole || !user?.id) return;
+    if (unreadToastShownForUserRef.current === user.id) return;
+    unreadToastShownForUserRef.current = user.id;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get("/notifications/unread-count/");
+        const count = Number(data?.unread_count) || 0;
+        if (cancelled || count <= 0) return;
+        showWarningToast(
+          count === 1
+            ? "You have 1 unread notification. Open the bell to review."
+            : `You have ${count} unread notifications. Open the bell to review.`,
+          "top-right",
+          "light"
+        );
+      } catch {
+        /* ignore — leads page still works */
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // showWarningToast is stable enough for this one-shot visit toast
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isManagerRole, user?.id]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (counselorDropdownRef.current && !counselorDropdownRef.current.contains(e.target)) {
         setCounselorDropdownOpen(false);
+      }
+      if (
+        transferredFromDropdownRef.current &&
+        !transferredFromDropdownRef.current.contains(e.target)
+      ) {
+        setTransferredFromDropdownOpen(false);
+      }
+      if (
+        transferredToDropdownRef.current &&
+        !transferredToDropdownRef.current.contains(e.target)
+      ) {
+        setTransferredToDropdownOpen(false);
       }
       if (sourceDropdownRef.current && !sourceDropdownRef.current.contains(e.target)) {
         setSourceDropdownOpen(false);
@@ -242,14 +495,45 @@ function LeadsPageInner() {
       if (courseDropdownRef.current && !courseDropdownRef.current.contains(e.target)) {
         setCourseDropdownOpen(false);
       }
+      if (collegeFilterRef.current && !collegeFilterRef.current.contains(e.target)) {
+        setCollegeOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (!collegeOpen) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCollegeLoading(true);
+      setCollegeFetchError("");
+      try {
+        const { colleges } = await fetchCollegeNames({
+          search: collegeQuery.trim(),
+          page: 1,
+          pageSize: 50,
+        });
+        if (!cancelled) setCollegeOptions(colleges);
+      } catch {
+        if (!cancelled) {
+          setCollegeOptions([]);
+          setCollegeFetchError("Could not load colleges.");
+        }
+      } finally {
+        if (!cancelled) setCollegeLoading(false);
+      }
+    }, COLLEGE_OPTIONS_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [collegeOpen, collegeQuery]);
+
   const fetchLeads = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
-    const cacheKey = `${filterStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterPerson}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${filterStatus}|${filterHistoryStatus}|${filterSources.join(",")}|${filterCourses.join(",")}|${filterIsRelated}|${filterIsAgent}|${filterIsInterested}|${filterPerson}|${filterIsTransferred}|${filterTransferredFrom}|${filterTransferredTo}|${filterCollegeName}|${filterGraduationYear}|${filterDateFrom}|${filterDateTo}|${searchDebounce}|${activeReferrer}|${effectivePage}|${user?.id}`;
 
     if (forceRefresh) {
       leadsCache = { key: null, data: null, pagination: null, at: 0 };
@@ -293,9 +577,19 @@ function LeadsPageInner() {
         params.set("page", String(effectivePage));
         params.set("page_size", String(LEADS_PAGE_SIZE));
         if (filterStatus) params.set("status", filterStatus);
+        if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
         if (filterSources.length) params.set("source", filterSources.join(","));
         if (filterCourses.length) params.set("course", filterCourses.join(","));
+        if (activeReferrer) params.set("referred_by_name", activeReferrer);
         if (filterIsRelated) params.set("is_related", filterIsRelated);
+        if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
+        if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
+        if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+        if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+        if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+        if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+        if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+        if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
         if (filterDateFrom) params.set("created_after", filterDateFrom);
         if (filterDateTo) params.set("created_before", filterDateTo);
         if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
@@ -326,20 +620,36 @@ function LeadsPageInner() {
       }
     })();
     await leadsFetchPromise;
-  }, [filterStatus, filterSources, filterCourses, filterIsRelated, filterPerson, filterDateFrom, filterDateTo, searchDebounce, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterCollegeName, filterGraduationYear, filterDateFrom, filterDateTo, searchDebounce, activeReferrer, page, isManagerRole, user?.id, setUpcomingFollowUpsFromLeads]);
 
   const clearFilters = useCallback(() => {
     setFilterStatus("");
+    setFilterHistoryStatus("");
     setFilterSources([]);
     setFilterCourses([]);
+    setFilterReferrer("");
     setFilterIsRelated("");
+    setFilterIsAgent("");
+    setFilterIsInterested("");
     setFilterPerson("");
+    setFilterIsTransferred("");
+    setFilterTransferredFrom("");
+    setFilterTransferredTo("");
+    setFilterCollegeName("");
+    setGraduationYearQuery("");
+    setFilterGraduationYear("");
+    setCollegeQuery("");
+    setCollegeOpen(false);
     setFilterDateFrom("");
     setFilterDateTo("");
     setSearchQuery("");
     setSearchDebounce("");
     setCounselorSearch("");
+    setTransferredFromSearch("");
+    setTransferredToSearch("");
     setCounselorDropdownOpen(false);
+    setTransferredFromDropdownOpen(false);
+    setTransferredToDropdownOpen(false);
     setSourceDropdownOpen(false);
     setCourseDropdownOpen(false);
     setPage(1);
@@ -347,9 +657,53 @@ function LeadsPageInner() {
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(() => setSearchDebounce(searchQuery), 3000);
+    const t = setTimeout(() => setSearchDebounce(searchQuery), LEADS_FILTER_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [searchQuery]);
+
+  useEffect(() => {
+    const t = setTimeout(
+      () => setFilterGraduationYear(graduationYearQuery.trim()),
+      LEADS_FILTER_DEBOUNCE_MS
+    );
+    return () => clearTimeout(t);
+  }, [graduationYearQuery]);
+
+  // When already on /leads, notification click only changes query string — sync URL → filter UI/state.
+  useEffect(() => {
+    const key = searchParams.toString();
+    if (key === lastAppliedSearchParamsRef.current) return;
+    lastAppliedSearchParamsRef.current = key;
+
+    skipUrlSyncRef.current = true;
+    skipPageResetRef.current = true;
+
+    setFilterStatus(searchParams.get("status") || "");
+    setFilterHistoryStatus(searchParams.get("history_status") || "");
+    setFilterSources(parseCsvParam(searchParams.get("source")));
+    setFilterCourses(parseCsvParam(searchParams.get("course")));
+    setFilterReferrer(searchParams.get("referred_by") || "");
+    setFilterIsRelated(searchParams.get("is_related") || "");
+    setFilterIsAgent(searchParams.get("is_agent") || "");
+    setFilterIsInterested(searchParams.get("is_interested") || "");
+    setFilterPerson(searchParams.get("person") || "");
+    setFilterIsTransferred(searchParams.get("is_transferred") || "");
+    setFilterTransferredFrom(searchParams.get("transferred_from") || "");
+    setFilterTransferredTo(searchParams.get("transferred_to") || "");
+    setFilterTransferBatch(searchParams.get("transfer_batch") || "");
+    const collegeFromUrl = searchParams.get("college_name") || "";
+    setFilterCollegeName(collegeFromUrl);
+    setCollegeQuery(collegeFromUrl);
+    const gradFromUrl = searchParams.get("graduation_year") || "";
+    setGraduationYearQuery(gradFromUrl);
+    setFilterGraduationYear(gradFromUrl);
+    setFilterDateFrom(searchParams.get("date_from") || "");
+    setFilterDateTo(searchParams.get("date_to") || "");
+    const q = searchParams.get("q") || "";
+    setSearchQuery(q);
+    setSearchDebounce(q);
+    setPage(parsePageParam(searchParams.get("page")));
+  }, [searchParams]);
 
   useEffect(() => {
     if (skipPageResetRef.current) {
@@ -357,15 +711,25 @@ function LeadsPageInner() {
       return;
     }
     setPage(1);
-  }, [filterStatus, filterSources, filterCourses, filterIsRelated, filterPerson, filterDateFrom, filterDateTo, searchDebounce]);
+  }, [filterStatus, filterHistoryStatus, filterSources, filterCourses, filterIsRelated, filterIsAgent, filterIsInterested, filterPerson, filterIsTransferred, filterTransferredFrom, filterTransferredTo, filterTransferBatch, filterCollegeName, filterGraduationYear, filterDateFrom, filterDateTo, searchDebounce, activeReferrer]);
 
   useEffect(() => {
     const params = new URLSearchParams();
     if (filterStatus) params.set("status", filterStatus);
+    if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
     if (filterSources.length) params.set("source", filterSources.join(","));
     if (filterCourses.length) params.set("course", filterCourses.join(","));
+    if (activeReferrer) params.set("referred_by", activeReferrer);
     if (filterIsRelated) params.set("is_related", filterIsRelated);
-    if (filterPerson) params.set("person", filterPerson);
+    if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
+    if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
+    if (isManagerRole && filterPerson) params.set("person", filterPerson);
+    if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+    if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+    if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+    if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+    if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+    if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
@@ -374,22 +738,34 @@ function LeadsPageInner() {
 
     if (skipUrlSyncRef.current) {
       skipUrlSyncRef.current = false;
+      lastAppliedSearchParamsRef.current = searchParams.toString();
       // Keep sidebar restore working when landing via Back (URL already has filters).
       if (qs) saveLeadsFiltersQuery(qs);
       return;
     }
+    lastAppliedSearchParamsRef.current = qs;
     saveLeadsFiltersQuery(qs);
     router.replace(qs ? `/leads?${qs}` : "/leads", { scroll: false });
   }, [
     filterStatus,
+    filterHistoryStatus,
     filterSources,
     filterCourses,
+    activeReferrer,
     filterIsRelated,
+    filterIsAgent,
+    filterIsInterested,
     filterPerson,
+    filterIsTransferred,
+    filterTransferredFrom,
+    filterTransferredTo,
+    filterCollegeName,
+    filterGraduationYear,
     filterDateFrom,
     filterDateTo,
     searchDebounce,
     page,
+    isManagerRole,
     router,
   ]);
 
@@ -416,61 +792,78 @@ function LeadsPageInner() {
   const goToDetail = (lead) => {
     router.push(`/leads/${lead.id}`);
   };
-  const headerRow=[
+  const headerRow = [
     "Name",
     "Phone",
     "Email",
     "Source",
     "Course",
+    "College",
+    "Graduation Year",
     "Status",
+    "Status History",
     "Sales Person",
     "Activity Count",
-    "Activity At",
-    "Activity Type",
-    "Outcome",
-    "Notes",
-    "Next Follow-up",
-  ]
+  ];
+  const isExcelDateRangeValid = useMemo(() => {
+    if (!filterDateFrom || !filterDateTo) return false;
+    const start = new Date(`${filterDateFrom}T00:00:00`);
+    const end = new Date(`${filterDateTo}T00:00:00`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
+    if (start > end) return false;
+    const dayMs = 24 * 60 * 60 * 1000;
+    const inclusiveDays = Math.floor((end - start) / dayMs) + 1;
+    return inclusiveDays <= 31;
+  }, [filterDateFrom, filterDateTo]);
+
+  const canDownloadExcel = isExcelDateRangeValid;
+  const excelDownloadDisabledReason = !filterDateFrom || !filterDateTo
+    ? "Select Created from and Created to dates to enable Excel download"
+    : !isExcelDateRangeValid
+      ? "Date range cannot exceed one month (max 31 days)"
+      : "";
+
   const handleExcelsheetDownload = async () => {
-    if (downloadLoading) return;
+    if (downloadLoading || !canDownloadExcel) return;
     setDownloadLoading(true);
     try {
       const params = new URLSearchParams();
       if (filterStatus) params.set("status", filterStatus);
+      if (isManagerRole && filterHistoryStatus) params.set("history_status", filterHistoryStatus);
       if (filterSources.length) params.set("source", filterSources.join(","));
       if (filterCourses.length) params.set("course", filterCourses.join(","));
+      if (activeReferrer) params.set("referred_by_name", activeReferrer);
       if (filterIsRelated) params.set("is_related", filterIsRelated);
-      if (filterDateFrom) params.set("created_after", filterDateFrom);
-      if (filterDateTo) params.set("created_before", filterDateTo);
+      if (isManagerRole && filterIsAgent) params.set("is_agent", filterIsAgent);
+      if (isManagerRole && filterIsInterested) params.set("is_interested", filterIsInterested);
+      if (filterIsTransferred) params.set("is_transferred", filterIsTransferred);
+      if (filterTransferredFrom) params.set("transferred_from", filterTransferredFrom);
+      if (filterTransferredTo) params.set("transferred_to", filterTransferredTo);
+      if (filterTransferBatch) params.set("transfer_batch", filterTransferBatch);
+      if (filterCollegeName.trim()) params.set("college_name", filterCollegeName.trim());
+      if (filterGraduationYear.trim()) params.set("graduation_year", filterGraduationYear.trim());
+      params.set("created_after", filterDateFrom);
+      params.set("created_before", filterDateTo);
       if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
       if (isManagerRole && filterPerson) {
         params.set("sales_person", filterPerson);
       }
-      const qs = params.toString();
-      const { data } = await axios.get(`/leads/excel-sheet-download/${qs ? `?${qs}` : ""}`);
+
+      const { data } = await axios.get(`/leads/excel-sheet-download/?${params.toString()}`);
       const rows = Array.isArray(data) ? data : data?.results ?? [];
-      const sheetRows = rows.flatMap((lead) => {
-        const leadColumns = {
-          Name: lead.name || "",
-          Phone: lead.mobile || "",
-          Email: lead.email || "",
-          Source: getInquirySourceLabel(lead.source) || lead.source || "",
-          Course: getLeadCourseLabel(lead.course) || lead.course || "",
-          Status: lead.status || "",
-          "Sales Person": lead.sales_person_name || "",
-        };
-        const activities = lead.activities ?? [];
-        leadColumns["Activity Count"] = lead.activities_count ?? activities.length;
-        if (!activities.length) return [leadColumns];
-        return activities.map((activity) => ({
-          ...leadColumns,
-          "Activity At": activity.activity_at ? formatDateTime(activity.activity_at) : "",
-          "Activity Type": ACTIVITY_TYPE_LABELS[activity.activity_type] || activity.activity_type || "",
-          Outcome: activity.outcome_label || activity.outcome || "",
-          Notes: activity.notes || "",
-          "Next Follow-up": activity.next_follow_up_at ? formatDateTime(activity.next_follow_up_at) : "",
-        }));
-      });
+      const sheetRows = rows.map((lead) => ({
+        Name: lead.name || "",
+        Phone: lead.mobile || "",
+        Email: lead.email || "",
+        Source: getInquirySourceLabel(lead.source) || lead.source || "",
+        Course: getLeadCourseLabel(lead.course) || lead.course || "",
+        College: lead.college_name || "",
+        "Graduation Year": lead.graduation_year ?? "",
+        Status: lead.status || "",
+        "Status History": uniqueStatusHistory(lead.status_history).join(" → "),
+        "Sales Person": lead.sales_person_name || "",
+        "Activity Count": lead.activities_count ?? 0,
+      }));
       const excelSheetData = XLSX.utils.json_to_sheet(sheetRows, { header: headerRow });
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, excelSheetData, "Leads");
@@ -484,23 +877,45 @@ function LeadsPageInner() {
   };
 
   return (
-    <div className="flex w-full max-w-full flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
+    <div className="flex w-full max-w-full flex-1 flex-col">
       <Card>
         <CardHeader>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle className="text-2xl">{isManagerRole ? "All leads" : "My leads"}</CardTitle>
-              <CardDescription>
-                {isManagerRole
-                  ? "View all leads, filter by counselor, status, source, course and date. See who owns each lead and track activity."
-                  : "Track your own leads. Filter by status, source, course and date."}
-              </CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                href="/bulk-upload"
+                className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
+              >
+                <Upload className="h-4 w-4 text-muted-foreground" />
+                Bulk upload
+              </Link>
+              {isManagerRole && (
+                <Link
+                  href="/leaddemo/reassign"
+                  className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
+                >
+                  <ArrowRightLeft className="h-4 w-4 text-muted-foreground" />
+                  Transfer leads
+                </Link>
+              )}
+              <Link
+                href="/leaddemo/analytics"
+                className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
+              >
+                <BarChart3 className="h-4 w-4 text-muted-foreground" />
+                Source analytics
+              </Link>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={handleExcelsheetDownload}
-                disabled={downloadLoading}
+                disabled={downloadLoading || !canDownloadExcel}
+                title={
+                  canDownloadExcel
+                    ? "Download leads for the selected date range (max 1 month)"
+                    : excelDownloadDisabledReason
+                }
                 className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50 disabled:opacity-50"
               >
                 {downloadLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -511,32 +926,6 @@ function LeadsPageInner() {
                 Add lead
               </Button>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <Link
-              href="/bulk-upload"
-              className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
-            >
-              <Upload className="h-4 w-4 text-muted-foreground" />
-              Bulk upload
-            </Link>
-            {isManagerRole && (
-              <Link
-                href="/leaddemo/reassign"
-                className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
-              >
-                <ArrowRightLeft className="h-4 w-4 text-muted-foreground" />
-                Transfer leads
-              </Link>
-            )}
-            <Link
-              href="/leaddemo/analytics"
-              className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50"
-            >
-              <BarChart3 className="h-4 w-4 text-muted-foreground" />
-              Source analytics
-            </Link>
-            
           </div>
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
@@ -559,24 +948,52 @@ function LeadsPageInner() {
                 <option key={o.value || "all-status"} value={o.value}>{o.label}</option>
               ))}
             </select>
+            {isManagerRole && (
+              <select
+                value={filterHistoryStatus}
+                onChange={(e) => setFilterHistoryStatus(e.target.value)}
+                className={cn(FILTER_SELECT_CLASS, "min-w-[170px]")}
+                aria-label="Filter by status history"
+              >
+                {HISTORY_STATUS_OPTIONS.map((o) => (
+                  <option key={o.value || "all-history"} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            )}
             <LeadMultiSelectFilter
               id="filter-source"
               label="Filter by inquiry source"
               options={SOURCE_OPTIONS}
               selected={filterSources}
-              onChange={setFilterSources}
+              onChange={(sources) => {
+                setFilterSources(sources);
+                setFilterReferrer("");
+              }}
               open={sourceDropdownOpen}
               onOpenChange={(open) => {
                 setSourceDropdownOpen(open);
                 if (open) {
                   setCourseDropdownOpen(false);
                   setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
                 }
               }}
               dropdownRef={sourceDropdownRef}
               allLabel="All sources"
               minWidth="min-w-[160px]"
             />
+            {showReferrerFilter && (
+              <SearchableFilterDropdown
+                label="Filter by referrer"
+                searchPlaceholder="Search name or role..."
+                allLabel="All referrers"
+                value={filterReferrer}
+                options={referrerOptions}
+                onChange={setFilterReferrer}
+                className="w-[220px]"
+              />
+            )}
             <LeadMultiSelectFilter
               id="filter-course"
               label="Filter by course"
@@ -589,6 +1006,8 @@ function LeadsPageInner() {
                 if (open) {
                   setSourceDropdownOpen(false);
                   setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
                 }
               }}
               dropdownRef={courseDropdownRef}
@@ -606,77 +1025,201 @@ function LeadsPageInner() {
               ))}
             </select>
             {isManagerRole && (
-              <div className="relative" ref={counselorDropdownRef}>
-                <button
-                  type="button"
-                  onClick={() => setCounselorDropdownOpen((o) => !o)}
-                  className={cn(
-                    "flex h-9 min-w-[180px] items-center justify-between gap-2",
-                    FILTER_SELECT_CLASS
-                  )}
-                >
-                  <span className="truncate text-left">
-                    {selectedPerson ? selectedPerson.name : "All counselors"}
-                  </span>
-                  <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground", counselorDropdownOpen && "rotate-180")} />
-                </button>
-                {counselorDropdownOpen && (
-                  <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[220px] rounded-md border border-input bg-white shadow-md dark:bg-slate-900">
-                    <div className="p-2 border-b border-input">
-                      <Input
-                        type="search"
-                        placeholder="Search counselor..."
-                        value={counselorSearch}
-                        onChange={(e) => setCounselorSearch(e.target.value)}
-                        className="h-8 text-sm"
-                        autoFocus
-                      />
+              <select
+                value={filterIsAgent}
+                onChange={(e) => setFilterIsAgent(e.target.value)}
+                className={cn(FILTER_SELECT_CLASS, "min-w-[130px]")}
+                aria-label="Filter by agent"
+              >
+                {IS_AGENT_OPTIONS.map((o) => (
+                  <option key={o.value || "all-agent"} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            )}
+            {isManagerRole && (
+              <select
+                value={filterIsInterested}
+                onChange={(e) => setFilterIsInterested(e.target.value)}
+                className={cn(FILTER_SELECT_CLASS, "min-w-[150px]")}
+                aria-label="Filter by interested"
+              >
+                {IS_INTERESTED_OPTIONS.map((o) => (
+                  <option key={o.value || "all-interested"} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            )}
+            {isManagerRole && (
+              <CounselorFilterDropdown
+                label="Filter by counselor"
+                allLabel="All counselors"
+                value={filterPerson}
+                onChange={setFilterPerson}
+                persons={persons}
+                open={counselorDropdownOpen}
+                onOpenChange={(open) => {
+                  setCounselorDropdownOpen(open);
+                  if (open) {
+                    setSourceDropdownOpen(false);
+                    setCourseDropdownOpen(false);
+                    setTransferredFromDropdownOpen(false);
+                    setTransferredToDropdownOpen(false);
+                  }
+                }}
+                dropdownRef={counselorDropdownRef}
+                search={counselorSearch}
+                onSearchChange={setCounselorSearch}
+              />
+            )}
+            <select
+              value={filterIsTransferred}
+              onChange={(e) => setFilterIsTransferred(e.target.value)}
+              className={cn(FILTER_SELECT_CLASS, "min-w-[150px]")}
+              aria-label="Filter by transfer status"
+            >
+              {IS_TRANSFERRED_OPTIONS.map((o) => (
+                <option key={o.value || "all-transferred"} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            <CounselorFilterDropdown
+              label="Filter by latest transfer from"
+              allLabel="Transfer from (any)"
+              value={filterTransferredFrom}
+              onChange={setFilterTransferredFrom}
+              persons={persons}
+              open={transferredFromDropdownOpen}
+              onOpenChange={(open) => {
+                setTransferredFromDropdownOpen(open);
+                if (open) {
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }
+              }}
+              dropdownRef={transferredFromDropdownRef}
+              search={transferredFromSearch}
+              onSearchChange={setTransferredFromSearch}
+              minWidth="min-w-[190px]"
+            />
+            {isManagerRole && (
+              <CounselorFilterDropdown
+                label="Filter by latest transfer to"
+                allLabel="Transfer to (any)"
+                value={filterTransferredTo}
+                onChange={setFilterTransferredTo}
+                persons={persons}
+                open={transferredToDropdownOpen}
+                onOpenChange={(open) => {
+                  setTransferredToDropdownOpen(open);
+                  if (open) {
+                    setSourceDropdownOpen(false);
+                    setCourseDropdownOpen(false);
+                    setCounselorDropdownOpen(false);
+                    setTransferredFromDropdownOpen(false);
+                  }
+                }}
+                dropdownRef={transferredToDropdownRef}
+                search={transferredToSearch}
+                onSearchChange={setTransferredToSearch}
+                minWidth="min-w-[180px]"
+              />
+            )}
+            <div className="relative min-w-[200px] max-w-[260px]" ref={collegeFilterRef}>
+              <Input
+                type="search"
+                value={collegeQuery}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCollegeQuery(v);
+                  if (!v.trim()) setFilterCollegeName("");
+                  else if (v.trim() !== filterCollegeName) setFilterCollegeName("");
+                  setCollegeOpen(true);
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }}
+                onFocus={() => {
+                  setCollegeOpen(true);
+                  setSourceDropdownOpen(false);
+                  setCourseDropdownOpen(false);
+                  setCounselorDropdownOpen(false);
+                  setTransferredFromDropdownOpen(false);
+                  setTransferredToDropdownOpen(false);
+                }}
+                placeholder="College name..."
+                autoComplete="off"
+                className="h-9"
+                aria-label="Filter by college name"
+                title={filterCollegeName || "Filter by college name"}
+              />
+              {collegeOpen && (
+                <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[260px] max-h-56 overflow-auto rounded-md border border-input bg-white shadow-md">
+                  {collegeLoading ? (
+                    <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading colleges…
                     </div>
-                    <ul className="max-h-[240px] overflow-auto py-1">
-                      <li>
+                  ) : collegeFetchError ? (
+                    <p className="px-3 py-2 text-sm text-destructive">{collegeFetchError}</p>
+                  ) : collegeOptions.length === 0 ? (
+                    <p className="px-3 py-2 text-sm text-muted-foreground">No colleges found</p>
+                  ) : (
+                    <>
+                      {filterCollegeName ? (
                         <button
                           type="button"
-                          className={cn(
-                            "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
-                            !filterPerson && "bg-slate-100 dark:bg-slate-800 font-medium"
-                          )}
+                          className="block w-full border-b border-input px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted"
                           onClick={() => {
-                            setFilterPerson("");
-                            setCounselorDropdownOpen(false);
-                            setCounselorSearch("");
+                            setCollegeQuery("");
+                            setFilterCollegeName("");
+                            setCollegeOpen(false);
                           }}
                         >
-                          All counselors
+                          Clear college filter
                         </button>
-                      </li>
-                      {filteredPersons.map((p) => (
-                        <li key={p.id}>
-                          <button
-                            type="button"
-                            className={cn(
-                              "w-full px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800",
-                              filterPerson === String(p.id) && "bg-slate-100 dark:bg-slate-800 font-medium"
-                            )}
-                            onClick={() => {
-                              setFilterPerson(String(p.id));
-                              setCounselorDropdownOpen(false);
-                              setCounselorSearch("");
-                            }}
-                          >
-                            {p.name}
-                          </button>
-                        </li>
+                      ) : null}
+                      {collegeOptions.map((college) => (
+                        <button
+                          key={college.id}
+                          type="button"
+                          className={cn(
+                            "block w-full px-3 py-2 text-left text-sm hover:bg-muted",
+                            filterCollegeName === (college.college_name || "") && "bg-muted font-medium"
+                          )}
+                          onClick={() => {
+                            const name = college.college_name || "";
+                            setCollegeQuery(name);
+                            setFilterCollegeName(name);
+                            setCollegeOpen(false);
+                          }}
+                        >
+                          <span className="font-medium">{college.college_name}</span>
+                          {college.college_code ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {college.college_code}
+                            </span>
+                          ) : null}
+                        </button>
                       ))}
-                      {filteredPersons.length === 0 && (
-                        <li className="px-3 py-4 text-center text-sm text-muted-foreground">
-                          No match
-                        </li>
-                      )}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={1990}
+              max={2035}
+              value={graduationYearQuery}
+              onChange={(e) => setGraduationYearQuery(e.target.value)}
+              placeholder="Grad year"
+              className="h-9 w-[110px]"
+              aria-label="Filter by graduation year"
+              title="Filter by graduation year (applies after you stop typing)"
+            />
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span className="shrink-0 font-medium">From</span>
               <input
@@ -717,72 +1260,88 @@ function LeadsPageInner() {
           ) : leads.length === 0 ? (
             <p className="py-6 text-center text-muted-foreground">No leads yet. Add one to get started.</p>
           ) : (
-            <div className="w-full min-w-0 overflow-x-auto rounded-md border border-border/60">
-              <Table className="min-w-[880px] text-[10px] leading-tight">
+            <div className="w-full min-w-0 overflow-x-auto">
+              <Table className="min-w-[1100px]">
                 <TableHeader>
-                  <TableRow className="hover:bg-transparent border-b bg-muted/30">
-                    <TableHead className={cn("min-w-[96px]", LEAD_TABLE_HEAD)}>Name</TableHead>
-                    <TableHead className={cn("min-w-[148px]", LEAD_TABLE_HEAD)}>Phone / Email</TableHead>
+                  <TableRow>
+                    <TableHead className="sticky left-0 z-20 min-w-[140px] w-[140px] bg-card">
+                      Name
+                    </TableHead>
+                    <TableHead className="sticky left-[140px] z-20 min-w-[140px] w-[140px] bg-card">
+                      Mobile
+                    </TableHead>
                     {isManagerRole && (
-                      <TableHead className={cn("min-w-[88px]", LEAD_TABLE_HEAD)}>Counselor</TableHead>
+                      <TableHead className="min-w-[100px]">Counselor</TableHead>
                     )}
-                    <TableHead className={cn("min-w-[108px]", LEAD_TABLE_HEAD)}>Status / Related</TableHead>
-                    <TableHead className={cn("w-[1%] min-w-[112px]", LEAD_TABLE_HEAD, "pr-1")}>Course / Source</TableHead>
-                    <TableHead className={cn("w-[1%] min-w-[56px]", LEAD_TABLE_HEAD, "pl-1 pr-2 text-center")}>Transfers</TableHead>
-                    <TableHead className={cn("min-w-[100px]", LEAD_TABLE_HEAD, "pr-2")}>Next follow-up</TableHead>
-                    <TableHead className={cn("min-w-[108px]", LEAD_TABLE_HEAD)}>Last activity</TableHead>
-                    <TableHead className={cn("w-10 text-right", LEAD_TABLE_HEAD)} />
+                    <TableHead className="min-w-[130px]">Status / Related</TableHead>
+                    {isManagerRole && (
+                      <TableHead className="min-w-[220px]">Status history</TableHead>
+                    )}
+                    {isManagerRole && (
+                      <TableHead className="min-w-[120px]">At least once interested</TableHead>
+                    )}
+                    <TableHead className="min-w-[140px]">Course / Source</TableHead>
+                    <TableHead className="min-w-[160px]">College / Grad year</TableHead>
+                    <TableHead className="min-w-[130px]">Next follow-up</TableHead>
+                    <TableHead className="min-w-[140px]">Last activity</TableHead>
+                    <TableHead className="min-w-[200px]">Last transfer</TableHead>
+                    <TableHead className="w-12 text-right" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {leads.map((lead) => {
-                    const transferCount =
-                      lead.transfer_count > 0 ? lead.transfer_count : lead.is_transferred ? 1 : 0;
+                    const rawTransferHistory = lead.transferred_reason;
+                    const transferHistory = Array.isArray(rawTransferHistory)
+                      ? rawTransferHistory.filter((entry) => entry && typeof entry === "object")
+                      : rawTransferHistory && typeof rawTransferHistory === "object"
+                        ? [rawTransferHistory]
+                        : [];
+                    const latestTransfer = transferHistory.length
+                      ? transferHistory[transferHistory.length - 1]
+                      : null;
+                    const latestTransferLabel = latestTransfer
+                      ? `${latestTransfer.from_sales_person_name || "Unassigned"} → ${latestTransfer.to_sales_person_name || "—"}`
+                      : null;
+                    const courseValue = lead.enrolled_student_course || lead.course;
+                    const courseLabel = courseValue ? getLeadCourseLabel(courseValue) : null;
+                    const sourceLabel = lead.source ? getInquirySourceLabel(lead.source) : null;
                     return (
                     <TableRow
                       key={lead.id}
-                      className="cursor-pointer hover:bg-muted/50 border-b border-border/50 last:border-0"
+                      className="group cursor-pointer hover:bg-muted/50"
                       onClick={() => goToDetail(lead)}
                     >
-                      <TableCell className={cn("font-medium", LEAD_TABLE_CELL)}>
-                        <span className="block max-w-[120px] truncate" title={lead.name}>
+                      <TableCell className="sticky left-0 z-10 min-w-[140px] w-[140px] bg-card font-medium group-hover:bg-muted">
+                        <span className="block truncate" title={lead.name}>
                           {lead.name || "—"}
                         </span>
                       </TableCell>
-                      <TableCell className={cn("text-muted-foreground", LEAD_TABLE_CELL)}>
-                        <div className="flex max-w-[180px] flex-col gap-1 py-0.5">
-                          {lead.mobile ? (
-                            <span className="inline-flex items-center gap-0.5 truncate" title={lead.mobile}>
-                              <Phone className="h-2.5 w-2.5 shrink-0 text-muted-foreground/80" />
-                              <span className="truncate">{lead.mobile}</span>
-                            </span>
-                          ) : null}
-                          {lead.email ? (
-                            <span className="inline-flex items-center gap-0.5 truncate" title={lead.email}>
-                              <Mail className="h-2.5 w-2.5 shrink-0 text-muted-foreground/80" />
-                              <span className="truncate">{lead.email}</span>
-                            </span>
-                          ) : null}
-                          {!lead.mobile && !lead.email ? (
-                            <span className="text-muted-foreground/60">—</span>
-                          ) : null}
-                        </div>
+                      <TableCell className="sticky left-[140px] z-10 min-w-[140px] w-[140px] bg-card text-sm text-muted-foreground group-hover:bg-muted">
+
+                        {lead.mobile ? (
+                          <span className="flex items-center gap-1" title={lead.mobile}>
+                            <Phone className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{lead.mobile}</span>
+                          </span>
+                        ) : (
+                          "—"
+                        )}
                       </TableCell>
                       {isManagerRole && (
-                        <TableCell className={LEAD_TABLE_CELL}>
+                        <TableCell className="text-sm text-muted-foreground">
                           <span
-                            className="block max-w-[100px] truncate text-muted-foreground"
+                            className="block max-w-[120px] truncate"
                             title={getSalesPersonName(lead)}
                           >
                             {getSalesPersonName(lead)}
                           </span>
                         </TableCell>
                       )}
-                      <TableCell className={LEAD_TABLE_CELL}>
-                        <div className="flex max-w-[120px] flex-wrap items-center gap-1 py-0.5">
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1">
                           <span
                             className={cn(
-                              "inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium capitalize",
+                              "rounded-full px-2 py-0.5 text-xs font-medium capitalize",
                               LEAD_STATUS_STYLES[lead.status] ?? "bg-muted text-muted-foreground"
                             )}
                           >
@@ -790,7 +1349,7 @@ function LeadsPageInner() {
                           </span>
                           <span
                             className={cn(
-                              "inline-flex whitespace-nowrap rounded-full px-1.5 py-px text-[9px] font-medium",
+                              "rounded-full px-2 py-0.5 text-xs font-medium",
                               LEAD_RELATED_BADGE_STYLES[normalizeLeadRelatedValue(lead.is_related)]
                             )}
                           >
@@ -798,81 +1357,146 @@ function LeadsPageInner() {
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className={cn(LEAD_TABLE_CELL, "w-[1%] pr-1")}>
-                        {(() => {
-                          const courseValue = lead.enrolled_student_course || lead.course;
-                          const courseLabel = courseValue ? getLeadCourseLabel(courseValue) : null;
-                          const sourceLabel = lead.source ? getInquirySourceLabel(lead.source) : null;
-                          if (!courseLabel && !sourceLabel) {
-                            return <span className="text-muted-foreground/60">—</span>;
-                          }
-                          return (
-                            <div className="flex max-w-[120px] flex-col gap-0.5 py-0.5">
-                              <span
-                                className={cn(
-                                  "truncate",
-                                  courseLabel ? "font-medium text-foreground" : "text-muted-foreground/60"
-                                )}
-                                title={courseLabel ?? undefined}
-                              >
-                                {courseLabel ?? "—"}
-                              </span>
-                              <span
-                                className="truncate text-[9px] text-muted-foreground"
-                                title={sourceLabel ?? undefined}
-                              >
-                                {sourceLabel ?? "—"}
-                              </span>
+                      {isManagerRole && (
+                        <TableCell>
+                          {lead.status_history?.length ? (
+                            <div className="flex max-w-[260px] flex-wrap items-center gap-1">
+                              {uniqueStatusHistory(lead.status_history).map((status, index) => (
+                                <span key={`${status}-${index}`} className="flex items-center gap-1">
+                                  {index > 0 && <span className="text-xs text-muted-foreground">→</span>}
+                                  <span
+                                    className={cn(
+                                      "whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium capitalize",
+                                      LEAD_STATUS_STYLES[status] ?? "bg-muted text-muted-foreground"
+                                    )}
+                                  >
+                                    {status.replace(/_/g, " ")}
+                                  </span>
+                                </span>
+                              ))}
                             </div>
-                          );
-                        })()}
-                      </TableCell>
-                      <TableCell className={cn(LEAD_TABLE_CELL, "w-[1%] pl-1 pr-2text-center")}>
-                        {transferCount > 0 ? (
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      )}
+                      {isManagerRole && (
+                        <TableCell>
                           <span
-                            className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-100 px-1.5 text-[10px] font-medium tabular-nums text-amber-800"
-                            title="Times transferred"
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-xs font-medium",
+                              lead.is_interested
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-muted text-muted-foreground"
+                            )}
                           >
-                            {transferCount}
+                            {lead.is_interested ? "Yes" : "No"}
                           </span>
+                        </TableCell>
+                      )}
+                      <TableCell className="text-muted-foreground">
+                        {!courseLabel && !sourceLabel ? (
+                          "—"
                         ) : (
-                          <span className="text-muted-foreground/60">—</span>
+                          <div className="flex flex-col gap-1">
+                            <span className={cn("whitespace-nowrap", courseLabel && "font-medium text-foreground")}>
+                              {courseLabel ?? "—"}
+                            </span>
+                            {sourceLabel ? (
+                              <span className="w-fit rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                                {sourceLabel}
+                              </span>
+                            ) : null}
+                            {lead.referred_by_name?.trim() ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                By: <span className="font-medium text-foreground">{lead.referred_by_name.trim()}</span>
+                                {lead.referred_by_batch?.trim() ? ` (${lead.referred_by_batch.trim()})` : ""}
+                              </span>
+                            ) : null}
+                          </div>
                         )}
                       </TableCell>
-                      <TableCell className={cn(LEAD_TABLE_CELL, "pr-2")}>
+                      <TableCell className="text-sm text-muted-foreground">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="block max-w-[180px] truncate" title={lead.college_name || undefined}>
+                            {lead.college_name?.trim() || "—"}
+                          </span>
+                          {lead.graduation_year ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              Grad: {lead.graduation_year}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
                         {lead.next_follow_up_at ? (
-                          <FollowUpTimer followUpAt={lead.next_follow_up_at} className="gap-0.5 text-[10px] [&_svg]:h-2.5 [&_svg]:w-2.5" />
+                          <FollowUpTimer followUpAt={lead.next_follow_up_at} className="text-[11px]" />
                         ) : (
-                          <span className="text-muted-foreground/60">—</span>
+                          "—"
                         )}
                       </TableCell>
-                      <TableCell className={cn("text-muted-foreground", LEAD_TABLE_CELL)}>
-                        <div className="flex min-w-0 flex-col gap-px">
-                          <span className="whitespace-nowrap text-[10px]">
+                      <TableCell className="text-sm text-muted-foreground">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="whitespace-nowrap">
                             {formatDateTime(lead.last_activity_at)}
                           </span>
-                          <span
-                            className="text-[9px] text-muted-foreground/80"
-                            title="Logged calls and WhatsApp contacts"
-                          >
+                          {lead.last_activity_outcome ? (
+                            <span
+                              className="w-fit max-w-[140px] truncate rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium capitalize text-slate-700"
+                              title={getCallOutcomeLabel(lead.last_activity_outcome)}
+                            >
+                              {getCallOutcomeLabel(lead.last_activity_outcome)}
+                            </span>
+                          ) : null}
+                          <span className="text-xs" title="Logged calls and WhatsApp contacts">
                             {(lead.activities_count ?? 0) === 1
                               ? "1 activity"
                               : `${lead.activities_count ?? 0} activities`}
                           </span>
                         </div>
                       </TableCell>
+                      <TableCell className="text-sm">
+                        {latestTransferLabel ? (
+                          <div
+                            className="flex max-w-[220px] flex-col gap-0.5 rounded-md bg-amber-50 px-2 py-1"
+                            title={
+                              [
+                                latestTransferLabel,
+                                latestTransfer.transferred_at
+                                  ? formatDateTime(latestTransfer.transferred_at)
+                                  : null,
+                                latestTransfer.reason ? `Reason: ${latestTransfer.reason}` : null,
+                                transferHistory.length > 1
+                                  ? `${transferHistory.length} transfers total`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            }
+                          >
+                            <span className="truncate text-xs font-medium text-amber-900">
+                              {latestTransferLabel}
+                            </span>
+                            <span className="truncate text-[11px] text-amber-800/80">
+                              {formatDateTime(latestTransfer.transferred_at)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell
-                        className={cn("text-right", LEAD_TABLE_CELL)}
+                        className="text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-6 w-6"
+                          className="h-8 w-8"
                           onClick={() => openEdit(lead)}
                           aria-label={`Edit ${lead.name}`}
                         >
-                          <Pencil className="h-3 w-3" />
+                          <Pencil className="h-4 w-4" />
                         </Button>
                       </TableCell>
                     </TableRow>

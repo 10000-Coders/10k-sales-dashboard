@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSelector } from "react-redux";
+import Select from "react-select";
+import * as XLSX from "xlsx";
 import withPrivateAuth from "@/components/withPrivateAuth";
 
 import axios from "@/axios";
+import { useSalesPersons, useSalesBatchDropdown } from "@/hooks/useSalesData";
 import {
   Card,
   CardContent,
@@ -22,9 +25,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { Loader2, Check, X, ImageIcon, ExternalLink } from "lucide-react";
+import { Loader2, Check, X, ImageIcon, ExternalLink, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { COURSE_LABELS } from "@/constants/leadCourse";
+import {
+  BATCH_MULTI_SELECT_COMPONENTS,
+  BATCH_MULTI_SELECT_STYLES,
+  FILTER_SELECT_STYLES,
+} from "@/lib/filterSelectStyles";
 
 function formatDate(d) {
   if (!d) return "—";
@@ -88,12 +96,24 @@ function clearPaymentsListAndSummaryCache() {
 function PaymentsPage() {
   const router = useRouter();
   const user = useSelector((state) => state.userAuth?.user);
+
+  // Keep the outer AppShell main from scrolling — only the summary table scrolls.
+  useEffect(() => {
+    const main = document.querySelector("main");
+    if (!main) return undefined;
+    const previousOverflowY = main.style.overflowY;
+    main.style.overflowY = "hidden";
+    return () => {
+      main.style.overflowY = previousOverflowY;
+    };
+  }, []);
+
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [filterStatus, setFilterStatus] = useState("");
   const [filterSalesPerson, setFilterSalesPerson] = useState(""); // sales_person id
-  const [filterSalesBatch, setFilterSalesBatch] = useState("");
+  const [filterSalesBatchIds, setFilterSalesBatchIds] = useState([]);
   const [mentorBatchQuery, setMentorBatchQuery] = useState("");
   const [mentorBatchDebounce, setMentorBatchDebounce] = useState("");
   const [filterDateRange, setFilterDateRange] = useState("");
@@ -135,8 +155,12 @@ function PaymentsPage() {
   const canView = canViewPayments(userRole);
   const canVerify = userRole === "manager";
   const canManageReceivers = userRole === "manager";
+  const canFilterByPerson = userRole === "manager" || userRole === "super_admin";
+  const { persons } = useSalesPersons({ enabled: canFilterByPerson });
+  const { salesBatchDropdown, loading: salesBatchesLoading } = useSalesBatchDropdown();
+  const salesBatchFilterParam = filterSalesBatchIds.join(",");
   const superAdminNeedsBatch =
-    userRole === "super_admin" && !filterSalesBatch && !mentorBatchDebounce;
+    userRole === "super_admin" && !salesBatchFilterParam && !mentorBatchDebounce;
 
   const fetchPayments = useCallback(async () => {
     if (!canView) return;
@@ -148,7 +172,7 @@ function PaymentsPage() {
     const params = new URLSearchParams();
     if (filterStatus) params.set("status", filterStatus);
     if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-    if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+    if (salesBatchFilterParam) params.set("sales_batch", salesBatchFilterParam);
     if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
     if (filterDateRange) params.set("date_range", filterDateRange);
     if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -190,7 +214,7 @@ function PaymentsPage() {
     superAdminNeedsBatch,
     filterStatus,
     filterSalesPerson,
-    filterSalesBatch,
+    salesBatchFilterParam,
     mentorBatchDebounce,
     filterDateRange,
     filterDateFrom,
@@ -209,7 +233,7 @@ function PaymentsPage() {
       params.set("group_by", "sales_batch");
       if (filterStatus) params.set("status", filterStatus);
       if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-      if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+      if (salesBatchFilterParam) params.set("sales_batch", salesBatchFilterParam);
       if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
       if (filterDateRange) params.set("date_range", filterDateRange);
       if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -268,7 +292,7 @@ function PaymentsPage() {
     superAdminNeedsBatch,
     filterStatus,
     filterSalesPerson,
-    filterSalesBatch,
+    salesBatchFilterParam,
     mentorBatchDebounce,
     filterDateRange,
     filterDateFrom,
@@ -511,7 +535,6 @@ function PaymentsPage() {
       const params = new URLSearchParams();
       if (filterStatus) params.set("status", filterStatus);
       if (filterSalesPerson) params.set("sales_person", filterSalesPerson);
-      if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
       if (mentorBatchDebounce) params.set("mentor_batch", mentorBatchDebounce);
       if (filterDateRange) params.set("date_range", filterDateRange);
       if (filterDateFrom) params.set("date_from", filterDateFrom);
@@ -530,14 +553,29 @@ function PaymentsPage() {
     }
   };
 
-  const salesPersonOptions = Array.from(
-    new Map(
-      payments
-        .filter((p) => p?.added_by != null)
-        .map((p) => [String(p.added_by), p.sales_person_name || p.added_by_name || `User ${p.added_by}`])
-    ).entries()
-  ).map(([id, name]) => ({ id, name }));
-  const salesBatchOptions = Array.from(new Set(payments.map((p) => p.sales_batch_name).filter(Boolean)));
+  const salesPersonSelectOptions = useMemo(
+    () => [
+      { value: "", label: "All sales persons" },
+      ...persons.map((p) => ({ value: String(p.id), label: p.name })),
+    ],
+    [persons]
+  );
+  const selectedSalesPersonOption =
+    salesPersonSelectOptions.find((o) => o.value === filterSalesPerson) ||
+    salesPersonSelectOptions[0];
+
+  const salesBatchSelectOptions = useMemo(
+    () =>
+      salesBatchDropdown.map((b) => ({
+        value: String(b.id),
+        label: b.name || `Batch ${b.id}`,
+      })),
+    [salesBatchDropdown]
+  );
+  const selectedSalesBatchOptions = useMemo(
+    () => salesBatchSelectOptions.filter((o) => filterSalesBatchIds.includes(o.value)),
+    [salesBatchSelectOptions, filterSalesBatchIds]
+  );
 
   const getVerifiedAmount = (row) => {
     const keys = [
@@ -566,150 +604,265 @@ function PaymentsPage() {
     return 0;
   };
 
+  const exportBatchSummaryExcel = useCallback(() => {
+    if (!summaryRows.length) return;
+    const headers = [
+      "Batch",
+      "Total Payments",
+      "Verified Amount",
+      "Total Due",
+      "Pending",
+      "Verified",
+      "Rejected",
+    ];
+    const dataRows = summaryRows.map((row) => [
+      row.batch_name || "Unassigned",
+      row.total_payments ?? 0,
+      getVerifiedAmount(row),
+      getTotalDueAmount(row),
+      row.pending_count ?? 0,
+      row.verified_count ?? 0,
+      row.rejected_count ?? 0,
+    ]);
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      ["Sales Batch-wise summary"],
+      [],
+      headers,
+      ...dataRows,
+    ]);
+    if (!worksheet["!merges"]) worksheet["!merges"] = [];
+    worksheet["!merges"].push({ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } });
+    worksheet["!cols"] = [
+      { wch: 20 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+    ];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Batch Summary");
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(workbook, `payments-batch-summary-${stamp}.xlsx`);
+  }, [summaryRows]);
+
+  const exportBatchPaymentsExcel = useCallback(() => {
+    if (!batchPayments.length) return;
+    const headers = [
+      "Student",
+      "Sales Person",
+      "Sales Batch",
+      "Amount",
+      "Due",
+      "Date",
+      "Mode",
+      "Status",
+      "Uploaded by",
+    ];
+    const dataRows = batchPayments.map((p) => [
+      p.student_name || "",
+      p.sales_person_name || "Unassigned",
+      p.sales_batch_name || "Unassigned",
+      Number(p.amount) || 0,
+      getStudentDueAmount(p) != null ? getStudentDueAmount(p) : "",
+      p.payment_date || "",
+      PAYMENT_MODE_LABELS[p.payment_mode] || p.payment_mode || "",
+      p.status || "",
+      p.uploaded_by_name || p.created_by_name || "",
+    ]);
+    const title = `${batchPaymentsTitle || "Batch"} payments`;
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      [title],
+      [],
+      headers,
+      ...dataRows,
+    ]);
+    if (!worksheet["!merges"]) worksheet["!merges"] = [];
+    worksheet["!merges"].push({ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } });
+    worksheet["!cols"] = [
+      { wch: 22 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 18 },
+    ];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Payments");
+    const safeBatch = String(batchPaymentsTitle || "batch")
+      .replace(/[^\w\-]+/g, "-")
+      .replace(/-+/g, "-")
+      .slice(0, 40);
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(workbook, `payments-${safeBatch}-${stamp}.xlsx`);
+  }, [batchPayments, batchPaymentsTitle]);
+
   // ... withPrivateAuth handles the initial !user and !canView checks for page access ...
 
 
   return (
-    <div className="flex w-full max-w-full flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-2xl">Payments</CardTitle>
-              <CardDescription>
-                View all payments. Batch summary is shown above the table for quick drill-down.
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-              >
-                <option value="">All</option>
-                <option value="pending">Pending</option>
-                <option value="verified">Verified</option>
-                <option value="rejected">Rejected</option>
-              </select>
-              {(user?.role === "manager" || user?.role === "super_admin") && (
-                <select
-                  value={filterSalesPerson}
-                  onChange={(e) => setFilterSalesPerson(e.target.value)}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-                >
-                  <option value="">All sales persons</option>
-                  {salesPersonOptions.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
-              )}
-              <select
-                value={filterSalesBatch}
-                onChange={(e) => setFilterSalesBatch(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-              >
-                <option value="">All sales batches</option>
-                {salesBatchOptions.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={mentorBatchQuery}
-                onChange={(e) => setMentorBatchQuery(e.target.value)}
-                placeholder="Mentor batch (id or name)"
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-              />
-              <select
-                value={filterDateRange}
-                onChange={(e) => setFilterDateRange(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-              >
-                <option value="">Date preset</option>
-                <option value="today">Today</option>
-                <option value="this_week">This Week</option>
-                <option value="this_month">This Month</option>
-              </select>
-              <input
-                type="date"
-                value={filterDateFrom}
-                onChange={(e) => setFilterDateFrom(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-                placeholder="From"
-              />
-              <input
-                type="date"
-                value={filterDateTo}
-                onChange={(e) => setFilterDateTo(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-                placeholder="To"
-              />
-              {canManageReceivers && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setReceiverListModalOpen(true)}
-                  className="h-9"
-                >
-                  Bank
-                </Button>
-              )}
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="mb-4 rounded-lg border p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">Sales Batch-wise summary</p>
-            </div>
-            {summaryLoading ? (
-              <div className="flex justify-center py-6">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+    <div className="flex h-full min-h-0 w-full max-w-full flex-1 flex-col gap-4 overflow-hidden">
+      <Card className="shrink-0">
+        <CardHeader className="py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+            >
+              <option value="">All</option>
+              <option value="pending">Pending</option>
+              <option value="verified">Verified</option>
+              <option value="rejected">Rejected</option>
+            </select>
+            {canFilterByPerson && (
+              <div className="min-w-[200px]">
+                <Select
+                  options={salesPersonSelectOptions}
+                  value={selectedSalesPersonOption}
+                  onChange={(option) => setFilterSalesPerson(option?.value || "")}
+                  isSearchable
+                  isClearable
+                  placeholder="Search sales person..."
+                  styles={FILTER_SELECT_STYLES}
+                  aria-label="Filter by sales person"
+                />
               </div>
-            ) : summaryError ? (
-              <p className="py-4 text-sm text-destructive">{summaryError}</p>
-            ) : summaryRows.length === 0 ? (
-              <p className="py-4 text-sm text-muted-foreground">No summary rows.</p>
-            ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Batch</TableHead>
-                <TableHead>Total Payments</TableHead>
-                <TableHead>Verified Amount</TableHead>
-                <TableHead>Total Due</TableHead>
-                <TableHead>Pending</TableHead>
-                <TableHead>Verified</TableHead>
-                <TableHead>Rejected</TableHead>
-              </TableRow>
-            </TableHeader>
-                <TableBody>
-                  {summaryRows.map((row) => (
-                    <TableRow
-                      key={`sales_batch-${row.batch_key}-${row.batch_name}`}
-                      className="cursor-pointer hover:bg-muted/50"
-                      onClick={() => openBatchPaymentsModal(row)}
-                    >
-                      <TableCell className="font-medium">{row.batch_name || "Unassigned"}</TableCell>
-                      <TableCell>{row.total_payments ?? 0}</TableCell>
-                      <TableCell>₹ {getVerifiedAmount(row).toLocaleString()}</TableCell>
-                      <TableCell className="font-medium text-orange-700 dark:text-orange-400">
-                        ₹ {getTotalDueAmount(row).toLocaleString()}
-                      </TableCell>
-                      <TableCell>{row.pending_count ?? 0}</TableCell>
-                      <TableCell>{row.verified_count ?? 0}</TableCell>
-                      <TableCell>{row.rejected_count ?? 0}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+            )}
+            <div className="min-w-[260px]">
+              <Select
+                options={salesBatchSelectOptions}
+                value={selectedSalesBatchOptions}
+                onChange={(opts) =>
+                  setFilterSalesBatchIds((opts || []).map((o) => o.value))
+                }
+                isMulti
+                isSearchable
+                isClearable
+                closeMenuOnSelect={false}
+                hideSelectedOptions={false}
+                isDisabled={salesBatchesLoading}
+                placeholder={
+                  salesBatchesLoading ? "Loading sales batches..." : "All sales batches"
+                }
+                components={BATCH_MULTI_SELECT_COMPONENTS}
+                styles={BATCH_MULTI_SELECT_STYLES}
+                aria-label="Filter by sales batch"
+              />
+            </div>
+            <input
+              type="text"
+              value={mentorBatchQuery}
+              onChange={(e) => setMentorBatchQuery(e.target.value)}
+              placeholder="Mentor batch (id or name)"
+              className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+            />
+            <select
+              value={filterDateRange}
+              onChange={(e) => setFilterDateRange(e.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+            >
+              <option value="">Date preset</option>
+              <option value="today">Today</option>
+              <option value="this_week">This Week</option>
+              <option value="this_month">This Month</option>
+            </select>
+            <input
+              type="date"
+              value={filterDateFrom}
+              onChange={(e) => setFilterDateFrom(e.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+              placeholder="From"
+            />
+            <input
+              type="date"
+              value={filterDateTo}
+              onChange={(e) => setFilterDateTo(e.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
+              placeholder="To"
+            />
+            {canManageReceivers && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReceiverListModalOpen(true)}
+                className="h-9"
+              >
+                All Banks Accounts
+              </Button>
             )}
           </div>
+        </CardHeader>
+      </Card>
 
-          <p className="py-2 text-sm text-muted-foreground">
-            Click a sales batch row above to view all payments in that batch.
-          </p>
-        </CardContent>
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b px-6 py-4">
+          <div>
+            <p className="text-sm font-medium">Sales Batch-wise summary</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Click a sales batch row to view all payments in that batch.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-9 shrink-0"
+            onClick={exportBatchSummaryExcel}
+            disabled={summaryLoading || summaryRows.length === 0}
+          >
+            <Download className="h-4 w-4" />
+            Excel sheet download
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          {summaryLoading ? (
+            <div className="flex justify-center py-10">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : summaryError ? (
+            <p className="px-6 py-6 text-sm text-destructive">{summaryError}</p>
+          ) : summaryRows.length === 0 ? (
+            <p className="px-6 py-6 text-sm text-muted-foreground">No summary rows.</p>
+          ) : (
+            <table className="w-full caption-bottom text-sm">
+              <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_0_hsl(var(--border))]">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="bg-card">Batch</TableHead>
+                  <TableHead className="bg-card">Total Payments</TableHead>
+                  <TableHead className="bg-card">Verified Amount</TableHead>
+                  <TableHead className="bg-card">Total Due</TableHead>
+                  <TableHead className="bg-card">Pending</TableHead>
+                  <TableHead className="bg-card">Verified</TableHead>
+                  <TableHead className="bg-card">Rejected</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {summaryRows.map((row) => (
+                  <TableRow
+                    key={`sales_batch-${row.batch_key}-${row.batch_name}`}
+                    className="cursor-pointer hover:bg-muted/50"
+                    onClick={() => openBatchPaymentsModal(row)}
+                  >
+                    <TableCell className="font-medium">{row.batch_name || "Unassigned"}</TableCell>
+                    <TableCell>{row.total_payments ?? 0}</TableCell>
+                    <TableCell>₹ {getVerifiedAmount(row).toLocaleString()}</TableCell>
+                    <TableCell className="font-medium text-orange-700 dark:text-orange-400">
+                      ₹ {getTotalDueAmount(row).toLocaleString()}
+                    </TableCell>
+                    <TableCell>{row.pending_count ?? 0}</TableCell>
+                    <TableCell>{row.verified_count ?? 0}</TableCell>
+                    <TableCell>{row.rejected_count ?? 0}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </table>
+          )}
+        </div>
       </Card>
 
       {batchPaymentsModalOpen && (
@@ -724,7 +877,7 @@ function PaymentsPage() {
             className="relative flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex shrink-0 items-center justify-between border-b bg-muted/30 px-5 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b bg-muted/30 px-5 py-4">
               <div>
                 <h2 id="batch-payments-title" className="text-xl font-semibold tracking-tight">
                   {batchPaymentsTitle} payments
@@ -733,9 +886,22 @@ function PaymentsPage() {
                   Click a payment row for full details and verify/reject.
                 </p>
               </div>
-              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setBatchPaymentsModalOpen(false)} aria-label="Close">
-                <X className="h-5 w-5" />
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9"
+                  onClick={exportBatchPaymentsExcel}
+                  disabled={batchPaymentsLoading || batchPayments.length === 0}
+                >
+                  <Download className="h-4 w-4" />
+                  Excel sheet download
+                </Button>
+                <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setBatchPaymentsModalOpen(false)} aria-label="Close">
+                  <X className="h-5 w-5" />
+                </Button>
+              </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-5">
               {batchPaymentsLoading ? (
