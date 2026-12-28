@@ -24,10 +24,12 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
   
   const isManager = user?.role === "manager";
   const isManagerOrSuperAdmin = user?.role === "manager" || user?.role === "super_admin";
+  const canAccessCampaigns = Boolean(user?.can_access_campaigns);
 
   const visibleMenuItems = useMemo(
     () =>
       MenuItems.filter((item) => {
+        if (item.text === "Campaigns") return canAccessCampaigns;
         if (item.managerOnly) return isManager;
         if (item.managerOrSuperAdminOnly) return isManagerOrSuperAdmin;
         if (item.adminOrManagerOnly)
@@ -38,7 +40,7 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
         if (item.adminManagerSuperAdminOnly) return isManagerOrSuperAdmin;
         return true;
       }),
-    [isManager, isManagerOrSuperAdmin, user?.role]
+    [isManager, isManagerOrSuperAdmin, canAccessCampaigns, user?.role]
   );
 
   useEffect(() => {
@@ -55,6 +57,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       setActiveItem("Students");
     } else if (pathname?.startsWith("/payments")) {
       setActiveItem("Payments");
+    } else if (pathname?.startsWith("/campaigns") || pathname?.startsWith("/attribution")) {
+      setActiveItem("Campaigns");
     } else if (pathname?.startsWith("/demo-students")) {
       setActiveItem("Demo Students");
     } else if (pathname?.startsWith("/demo-trainers")) {
@@ -92,6 +96,8 @@ export default function SideBar({ mobileOpen = false, onMobileClose }) {
       router.push("/demo-trainers");
     } else if (text === "Account Summary") {
       router.push("/reports/date-account-summary");
+    } else if (text === "Campaigns") {
+      router.push("/campaigns");
     } else {
       const slug = text.toLowerCase().replace(/\s+/g, "");
       router.push(`/${slug}`);

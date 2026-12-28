@@ -1220,20 +1220,26 @@ function LeadsPageInner() {
               aria-label="Filter by graduation year"
               title="Filter by graduation year (applies after you stop typing)"
             />
-            <input
-              type="date"
-              value={filterDateFrom}
-              onChange={(e) => setFilterDateFrom(e.target.value)}
-              className={FILTER_SELECT_CLASS}
-              title="Created from date"
-            />
-            <input
-              type="date"
-              value={filterDateTo}
-              onChange={(e) => setFilterDateTo(e.target.value)}
-              className={FILTER_SELECT_CLASS}
-              title="Created to date"
-            />
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0 font-medium">From</span>
+              <input
+                type="date"
+                value={filterDateFrom}
+                onChange={(e) => setFilterDateFrom(e.target.value)}
+                className={FILTER_SELECT_CLASS}
+                title="Created from (one date alone = that day only)"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0 font-medium">To</span>
+              <input
+                type="date"
+                value={filterDateTo}
+                onChange={(e) => setFilterDateTo(e.target.value)}
+                className={FILTER_SELECT_CLASS}
+                title="Created to (inclusive)"
+              />
+            </label>
             <Button
               type="button"
               onClick={clearFilters}
