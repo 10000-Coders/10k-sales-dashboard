@@ -70,13 +70,13 @@ export const FollowUpTimer = ({ followUpAt, className }) => {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 font-medium tabular-nums",
         color,
-        className
+        className,
+        "inline-flex items-center gap-1.5 whitespace-nowrap font-medium tabular-nums"
       )}
     >
-      <Clock className="h-3.5 w-3.5" />
-      {text}
+      <Clock className="h-3.5 w-3.5 shrink-0" />
+      <span>{text}</span>
     </span>
   );
 };

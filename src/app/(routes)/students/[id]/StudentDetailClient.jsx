@@ -27,8 +27,21 @@ import { ImageDropzone } from "@/components/ImageDropzone";
 import { cn } from "@/lib/utils";
 import { toast } from "react-toastify";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
+import { PaymentFollowUpField } from "@/components/PaymentFollowUpField";
 import { useFollowUp } from "@/context/FollowUpProvider";
-import { isProofScreenshotRequired, isTransactionIdRequired, paymentReceiversForMode } from "@/lib/paymentValidation";
+import {
+  activityFollowUpMaxDateTime,
+  activityFollowUpMinDateTime,
+  isPaymentFollowUpRequired,
+  isProofScreenshotRequired,
+  isTransactionIdRequired,
+  paymentReceiversForMode,
+  studentActivityRequiresFollowUp,
+  toApiDateTime,
+  validateRequiredActivityFollowUp,
+  validateRequiredPaymentFollowUp,
+} from "@/lib/paymentValidation";
+import { useDefaultServerPaymentDate } from "@/hooks/useDefaultServerPaymentDate";
 import { useSalesBatchDropdown } from "@/hooks/useSalesData";
 import StudentDetailsEditForm from "@/components/students/StudentDetailsEditForm";
 import { COURSE_LABELS, LEAD_COURSE_VALUES } from "@/constants/leadCourse";
@@ -170,14 +183,6 @@ function toDatetimeLocalValue(iso) {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
 
-/** API payload from date (YYYY-MM-DD) or datetime-local */
-function toApiDateTime(value) {
-  if (!value) return null;
-  if (value.length === 10) return `${value}T00:00:00`;
-  if (value.length === 16) return `${value}:00`;
-  return value;
-}
-
 /** Latest payment — follow-up is stored on the most recent payment (matches backend). */
 function getPrimaryPaymentForFollowUp(payments) {
   if (!payments?.length) return null;
@@ -228,7 +233,7 @@ export default function StudentDetailClient() {
   const [addPaymentOpen, setAddPaymentOpen] = useState(false);
   const [paymentForm, setPaymentForm] = useState({
     amount: "",
-    payment_date: new Date().toISOString().slice(0, 10),
+    payment_date: "",
     next_payment_follow_up_at: "",
     payment_mode: "upi",
     receiver: "",
@@ -394,6 +399,8 @@ export default function StudentDetailClient() {
     })();
   }, [id, user?.id, user?.role]);
 
+  const serverDate = useDefaultServerPaymentDate(setPaymentForm);
+
   useEffect(() => {
     if (addPaymentOpen && PAYMENT_MODES_NEED_RECEIVER.includes(paymentForm.payment_mode)) {
       fetchPaymentReceivers();
@@ -488,9 +495,13 @@ export default function StudentDetailClient() {
         : null;
   
   const isFullyPaid = offeredAmount != null && committedAmount >= offeredAmount;
-  // Saved amounts are divided by 10; the payment form works with full amounts.
+  // Saved amounts are divided by 10; the payment form and pending display use full amounts.
   const toFullAmount = (saved) => Math.round(saved * 1000) / 100;
-  const maxPaymentInput = pendingAmount != null ? toFullAmount(pendingAmount) : null;
+  const offeredAmountFull = offeredAmount != null ? toFullAmount(offeredAmount) : null;
+  const totalPaidFull = toFullAmount(totalPaid);
+  const pendingAmountFull = pendingAmount != null ? toFullAmount(pendingAmount) : null;
+  const maxPaymentInput = pendingAmountFull;
+  const followUpRequired = isPaymentFollowUpRequired(paymentForm.amount, pendingAmountFull);
   const canManageCourseBatch = user?.role === "manager" || user?.role === "super_admin";
   const canEditDetails = [
     "varshini10kcoders@gmail.com",
@@ -511,19 +522,23 @@ export default function StudentDetailClient() {
       setActivityError("Select an outcome before logging the activity.");
       return;
     }
+    const followUpRequired = studentActivityRequiresFollowUp(activityForm.outcome);
+    if (followUpRequired) {
+      const followUpError = validateRequiredActivityFollowUp(
+        activityForm.next_follow_up_at,
+        serverDate
+      );
+      if (followUpError) {
+        setActivityError(followUpError);
+        return;
+      }
+    }
     setActivitySubmitting(true);
     setActivityError(null);
     try {
-      const followUpTrimmed = (activityForm.next_follow_up_at || "").trim();
-      let followUpApi = null;
-      if (followUpTrimmed) {
-        followUpApi = toApiDateTime(followUpTrimmed);
-        if (!followUpApi) {
-          setActivityError("Enter a valid follow-up date and time.");
-          setActivitySubmitting(false);
-          return;
-        }
-      }
+      const followUpApi = followUpRequired
+        ? toApiDateTime((activityForm.next_follow_up_at || "").trim())
+        : null;
       const payload = {
         activity_type: activityForm.activity_type,
         outcome: activityForm.outcome,
@@ -550,7 +565,12 @@ export default function StudentDetailClient() {
           : "Activity logged."
       );
     } catch (err) {
-      setActivityError(err.response?.data?.detail || "Failed to log activity.");
+      const apiFollowUpError = err.response?.data?.next_follow_up_at;
+      setActivityError(
+        (Array.isArray(apiFollowUpError) ? apiFollowUpError[0] : apiFollowUpError) ||
+          err.response?.data?.detail ||
+          "Failed to log activity."
+      );
     } finally {
       setActivitySubmitting(false);
     }
@@ -582,21 +602,31 @@ export default function StudentDetailClient() {
       );
       return;
     }
+    const dateStr = paymentForm.payment_date;
+    if (!dateStr) {
+      setPaymentError("Payment date is required.");
+      return;
+    }
+    const followUpNeeded = isPaymentFollowUpRequired(paymentForm.amount, pendingAmountFull);
+    if (followUpNeeded) {
+      const followUpError = validateRequiredPaymentFollowUp(
+        paymentForm.next_payment_follow_up_at,
+        dateStr
+      );
+      if (followUpError) {
+        setPaymentError(followUpError);
+        return;
+      }
+    }
     setPaymentSubmitting(true);
     setPaymentError(null);
     try {
       const formData = new FormData();
       formData.append("amount", Number(paymentForm.amount));
-      const dateStr = paymentForm.payment_date || new Date().toISOString().slice(0, 10);
-      formData.append("payment_date", `${dateStr}T00:00:00`);
-      const followUpStr = (paymentForm.next_payment_follow_up_at || "").trim();
-      const followUpApi = followUpStr ? toApiDateTime(followUpStr) : null;
-      if (followUpApi) {
+      formData.append("payment_date", toApiDateTime(dateStr));
+      if (followUpNeeded) {
+        const followUpApi = toApiDateTime((paymentForm.next_payment_follow_up_at || "").trim());
         formData.append("next_payment_follow_up_at", followUpApi);
-      } else if (followUpStr) {
-        setPaymentError("Enter a valid follow-up date and time.");
-        setPaymentSubmitting(false);
-        return;
       }
       formData.append("payment_mode", paymentForm.payment_mode || "upi");
       if (paymentForm.receiver) formData.append("receiver", paymentForm.receiver);
@@ -613,7 +643,7 @@ export default function StudentDetailClient() {
       await axios.post(`/students/${id}/payments/`, formData);
       setPaymentForm({
         amount: "",
-        payment_date: new Date().toISOString().slice(0, 10),
+        payment_date: paymentForm.payment_date,
         next_payment_follow_up_at: "",
         payment_mode: "upi",
         receiver: "",
@@ -628,7 +658,11 @@ export default function StudentDetailClient() {
       void Promise.all([fetchPayments(), fetchStudent()]);
     } catch (err) {
       const data = err.response?.data;
-      const msg = data?.detail || (typeof data === "object" ? JSON.stringify(data) : err.message) || "Failed to add payment.";
+      const msg =
+        data?.detail ||
+        data?.next_payment_follow_up_at?.[0] ||
+        (typeof data === "object" ? JSON.stringify(data) : err.message) ||
+        "Failed to add payment.";
       setPaymentError(msg);
     } finally {
       setPaymentSubmitting(false);
@@ -812,7 +846,7 @@ export default function StudentDetailClient() {
           )}
           {!detailsEditing && student.payment_offered != null && (
             <p className="text-sm text-muted-foreground">
-              Offered amount: ₹ {Number(student.payment_offered).toLocaleString()}
+              Offered amount: ₹ {offeredAmountFull.toLocaleString()}
               {student.payment_offered_type ? (
                 <> · Type: {paymentOfferedTypeLabel(student.payment_offered_type)}</>
               ) : null}
@@ -820,7 +854,7 @@ export default function StudentDetailClient() {
                 <>
                   {" "}
                   · <span className="font-medium text-orange-700 dark:text-orange-400">
-                    Due: ₹ {pendingAmount.toLocaleString()}
+                    Due: ₹ {pendingAmountFull.toLocaleString()}
                   </span>
                 </>
               )}
@@ -998,15 +1032,15 @@ export default function StudentDetailClient() {
         </CardHeader>
         <CardContent className="space-y-4">
           {offeredAmount != null && (
-            <div className="flex flex-wrap gap-4 rounded-md bg-muted/50 px-4 py-3 text-sm">
-              <span><strong>Offered:</strong> ₹ {offeredAmount.toLocaleString()}</span>
-              <span><strong>Paid so far:</strong> ₹ {totalPaid.toLocaleString()}</span>
-              <span><strong>Pending:</strong> ₹ {pendingAmount.toLocaleString()}</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md bg-muted/50 px-4 py-3 text-sm">
+              <span><strong>Offered:</strong> ₹ {offeredAmountFull.toLocaleString()}</span>
+              <span><strong>Paid so far:</strong> ₹ {totalPaidFull.toLocaleString()}</span>
+              <span><strong>Pending:</strong> ₹ {pendingAmountFull.toLocaleString()}</span>
               {primaryFollowUpPayment && (
-                <span className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                   <strong>Next payment follow-up:</strong>
                   {student.next_payment_follow_up_at ? (
-                    <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="inline text-sm" />
+                    <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm" />
                   ) : (
                     <span className="text-muted-foreground">Not set</span>
                   )}
@@ -1033,7 +1067,14 @@ export default function StudentDetailClient() {
                   max={maxPaymentInput ?? undefined}
                   value={paymentForm.amount}
                   onChange={(e) => {
-                    setPaymentForm((p) => ({ ...p, amount: e.target.value }));
+                    const amount = e.target.value;
+                    setPaymentForm((p) => ({
+                      ...p,
+                      amount,
+                      next_payment_follow_up_at: isPaymentFollowUpRequired(amount, pendingAmountFull)
+                        ? p.next_payment_follow_up_at
+                        : "",
+                    }));
                     setPaymentError(null);
                   }}
                   placeholder={maxPaymentInput != null ? `Max ₹ ${maxPaymentInput.toLocaleString()}` : undefined}
@@ -1052,17 +1093,17 @@ export default function StudentDetailClient() {
                   onChange={(e) => setPaymentForm((p) => ({ ...p, payment_date: e.target.value }))}
                 />
               </div>
-              <div>
-                <Label>Next payment follow-up at (optional)</Label>
-                <Input
-                  type="datetime-local"
-                  min={paymentForm.payment_date ? `${paymentForm.payment_date}T00:00` : undefined}
+              {followUpRequired && (
+                <PaymentFollowUpField
+                  id="student-payment-next-follow-up"
+                  requiredMark="*"
+                  paymentDate={paymentForm.payment_date}
                   value={paymentForm.next_payment_follow_up_at}
                   onChange={(e) =>
                     setPaymentForm((p) => ({ ...p, next_payment_follow_up_at: e.target.value }))
                   }
                 />
-              </div>
+              )}
               <div>
                 <Label>Mode</Label>
                 <select
@@ -1173,7 +1214,7 @@ export default function StudentDetailClient() {
               <TableBody>
                 {payments.map((p) => (
                   <TableRow key={p.id}>
-                    <TableCell className="font-medium">₹ {Number(p.amount).toLocaleString()}</TableCell>
+                    <TableCell className="font-medium">₹ {toFullAmount(Number(p.amount)).toLocaleString()}</TableCell>
                     <TableCell>{formatDate(p.payment_date)}</TableCell>
                     <TableCell>
                       {p.next_payment_follow_up_at ? (
@@ -1301,7 +1342,17 @@ export default function StudentDetailClient() {
                   <Label className="text-xs text-muted-foreground">Payment follow-up outcome</Label>
                   <select
                     value={activityForm.outcome}
-                    onChange={(e) => setActivityForm((p) => ({ ...p, outcome: e.target.value }))}
+                    onChange={(e) => {
+                      const outcome = e.target.value;
+                      setActivityForm((p) => ({
+                        ...p,
+                        outcome,
+                        next_follow_up_at: studentActivityRequiresFollowUp(outcome)
+                          ? p.next_follow_up_at
+                          : "",
+                      }));
+                      setActivityError(null);
+                    }}
                     className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
                   >
                     <option value="" disabled>Select outcome</option>
@@ -1310,15 +1361,19 @@ export default function StudentDetailClient() {
                     ))}
                   </select>
                 </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground">Next payment follow-up (optional)</Label>
-                  <Input
-                    type="datetime-local"
+                {studentActivityRequiresFollowUp(activityForm.outcome) && (
+                  <PaymentFollowUpField
+                    id="student-activity-next-follow-up"
+                    label="Next payment follow-up"
+                    requiredMark={<span className="text-destructive">*</span>}
+                    min={activityFollowUpMinDateTime(serverDate)}
+                    max={activityFollowUpMaxDateTime(serverDate)}
                     value={activityForm.next_follow_up_at}
                     onChange={(e) => setActivityForm((p) => ({ ...p, next_follow_up_at: e.target.value }))}
-                    className="h-9 text-sm"
+                    className="grid gap-1"
+                    labelClassName="text-xs text-muted-foreground"
                   />
-                </div>
+                )}
               </div>
               <div className="grid gap-2">
                 <Label>Notes</Label>
@@ -1466,7 +1521,7 @@ export default function StudentDetailClient() {
                         <dt className="text-muted-foreground">Offered amount</dt>
                         <dd className="font-semibold">
                           {(selectedPayment.student_payment_offered != null || student?.payment_offered != null)
-                            ? `₹ ${Number(selectedPayment.student_payment_offered ?? student?.payment_offered).toLocaleString()}`
+                            ? `₹ ${toFullAmount(Number(selectedPayment.student_payment_offered ?? student?.payment_offered)).toLocaleString()}`
                             : "—"}
                         </dd>
                       </div>
@@ -1478,7 +1533,7 @@ export default function StudentDetailClient() {
                     <dl className="grid gap-3 text-sm">
                       <div className="flex flex-wrap justify-between gap-2">
                         <dt className="text-muted-foreground">Amount</dt>
-                        <dd className="text-lg font-semibold">₹ {Number(selectedPayment.amount).toLocaleString()}</dd>
+                        <dd className="text-lg font-semibold">₹ {toFullAmount(Number(selectedPayment.amount)).toLocaleString()}</dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2">
                         <dt className="text-muted-foreground">Date</dt>
