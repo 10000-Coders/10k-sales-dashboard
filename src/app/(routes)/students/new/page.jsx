@@ -29,6 +29,7 @@ import {
   isTransactionIdRequired,
   paymentReceiversForMode,
   toApiDateTime,
+  toStoredAmount,
   validateRequiredPaymentFollowUp,
 } from "@/lib/paymentValidation";
 import { useDefaultServerPaymentDate } from "@/hooks/useDefaultServerPaymentDate";
@@ -239,13 +240,18 @@ export default function NewStudentPage() {
     }
     const offeredNum = Number(form.payment_offered);
     const initNum = Number(initialPayment.amount);
-    if (!Number.isNaN(offeredNum) && !Number.isNaN(initNum) && initNum > offeredNum) {
+    const storedOffered = toStoredAmount(offeredNum);
+    const storedInit = toStoredAmount(initNum);
+    if (storedOffered != null && storedInit != null && storedInit > storedOffered) {
       paymentErrors.amount = "Initial payment cannot exceed the offered amount.";
     }
     if (!initialPayment.payment_date) {
       paymentErrors.payment_date = "Initial payment date is required.";
     }
-    const followUpNeeded = isPaymentFollowUpRequired(initialPayment.amount, form.payment_offered);
+    const followUpNeeded = isPaymentFollowUpRequired(
+      toStoredAmount(initialPayment.amount),
+      toStoredAmount(form.payment_offered)
+    );
     if (followUpNeeded) {
       const followUpError = validateRequiredPaymentFollowUp(
         initialPayment.next_payment_follow_up_at,
@@ -345,7 +351,12 @@ export default function NewStudentPage() {
         const formData = new FormData();
         formData.append("amount", Number(initialPayment.amount));
         formData.append("payment_date", toApiDateTime(initialPayment.payment_date));
-        if (isPaymentFollowUpRequired(initialPayment.amount, form.payment_offered)) {
+        if (
+          isPaymentFollowUpRequired(
+            toStoredAmount(initialPayment.amount),
+            toStoredAmount(form.payment_offered)
+          )
+        ) {
           const followUpApi = toApiDateTime((initialPayment.next_payment_follow_up_at || "").trim());
           formData.append("next_payment_follow_up_at", followUpApi);
         }
@@ -519,7 +530,10 @@ export default function NewStudentPage() {
                   setInitialPayment((p) => ({
                     ...p,
                     amount,
-                    next_payment_follow_up_at: isPaymentFollowUpRequired(amount, form.payment_offered)
+                    next_payment_follow_up_at: isPaymentFollowUpRequired(
+                      toStoredAmount(amount),
+                      toStoredAmount(form.payment_offered)
+                    )
                       ? p.next_payment_follow_up_at
                       : "",
                   }));
@@ -542,7 +556,10 @@ export default function NewStudentPage() {
                 <p className="mt-1 text-sm text-destructive">{paymentFieldErrors.payment_date}</p>
               )}
             </div>
-            {isPaymentFollowUpRequired(initialPayment.amount, form.payment_offered) && (
+            {isPaymentFollowUpRequired(
+              toStoredAmount(initialPayment.amount),
+              toStoredAmount(form.payment_offered)
+            ) && (
               <PaymentFollowUpField
                 id="payment-field-next-follow-up"
                 requiredMark={<span className="text-destructive">*</span>}

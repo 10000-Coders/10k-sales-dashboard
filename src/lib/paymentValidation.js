@@ -1,3 +1,13 @@
+import {
+  ACTIVITY_FOLLOW_UP_MAX_DAYS,
+  STUDENT_ACTIVITY_FOLLOW_UP_EXEMPT_OUTCOMES,
+} from "@/constants/studentActivity";
+
+export {
+  ACTIVITY_FOLLOW_UP_MAX_DAYS,
+  STUDENT_ACTIVITY_FOLLOW_UP_EXEMPT_OUTCOMES,
+};
+
 /** Proof screenshot is optional for cash; required for UPI, bank, and card. */
 export function isProofScreenshotRequired(paymentMode) {
   return paymentMode !== "cash";
@@ -7,6 +17,23 @@ function toCents(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return null;
   return Math.round(num * 100);
+}
+
+/** Amounts in the database/API are stored divided by 10. Forms still accept the full rupee amount. */
+export const STORED_AMOUNT_DIVISOR = 10;
+
+/** Convert a typed full rupee amount to the stored scale (20000 → 2000). */
+export function toStoredAmount(entered) {
+  const num = Number(entered);
+  if (!Number.isFinite(num)) return null;
+  return Math.round((num / STORED_AMOUNT_DIVISOR) * 100) / 100;
+}
+
+/** Convert a stored amount back to the full rupee amount used in forms (3000 → 30000). */
+export function toFullAmount(saved) {
+  const num = Number(saved);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * STORED_AMOUNT_DIVISOR * 100) / 100;
 }
 
 function parseDateOnly(dateStr) {
@@ -34,12 +61,34 @@ function dateOnly(value) {
 
 let serverDatePromise = null;
 
-/** Current sales-server calendar date (YYYY-MM-DD). */
+let studentActivityFollowUpConfig = {
+  maxDays: ACTIVITY_FOLLOW_UP_MAX_DAYS,
+  exemptOutcomes: [...STUDENT_ACTIVITY_FOLLOW_UP_EXEMPT_OUTCOMES],
+};
+
+function applyStudentActivityFollowUpConfig(data) {
+  const maxDays = Number(data?.student_activity_follow_up_max_days);
+  if (Number.isInteger(maxDays) && maxDays > 0) {
+    studentActivityFollowUpConfig.maxDays = maxDays;
+  }
+  if (Array.isArray(data?.student_activity_follow_up_exempt_outcomes)) {
+    studentActivityFollowUpConfig.exemptOutcomes = data.student_activity_follow_up_exempt_outcomes
+      .map((value) => String(value || "").trim())
+      .filter(Boolean);
+  }
+}
+
+export function getActivityFollowUpMaxDays() {
+  return studentActivityFollowUpConfig.maxDays;
+}
+
+/** Current sales-server calendar date (YYYY-MM-DD). Also applies student follow-up rules from the same response. */
 export async function fetchServerDate() {
   if (!serverDatePromise) {
     serverDatePromise = import("@/axios")
       .then(({ default: axios }) => axios.get("/server-date/"))
       .then(({ data }) => {
+        applyStudentActivityFollowUpConfig(data);
         const date = dateOnly(data?.date);
         if (!date) throw new Error("Server date missing");
         return date;
@@ -59,6 +108,22 @@ export function isPaymentFollowUpRequired(amount, remainingDue) {
   if (paidCents == null || paidCents <= 0) return false;
   if (remainingCents == null || remainingCents <= 0) return false;
   return paidCents < remainingCents;
+}
+
+/**
+ * Divide a typed payment by 10, then compare it with remaining due already stored on that scale.
+ * Example: entered 20000 → 2000, pending 3000 → follow-up is required.
+ */
+export function isEnteredPaymentFollowUpRequired(enteredAmount, storedRemainingDue) {
+  return isPaymentFollowUpRequired(toStoredAmount(enteredAmount), storedRemainingDue);
+}
+
+/** True when a typed payment, after divide-by-10, is greater than a stored remaining amount. */
+export function enteredAmountExceedsStored(enteredAmount, storedAmount) {
+  const storedEntered = toStoredAmount(enteredAmount);
+  const stored = Number(storedAmount);
+  if (storedEntered == null || !Number.isFinite(stored)) return false;
+  return storedEntered > stored;
 }
 
 /** Add calendar days to a YYYY-MM-DD date. Returns YYYY-MM-DD. */
@@ -148,17 +213,8 @@ export function validateRequiredPaymentFollowUp(followUpValue, paymentDate) {
   return null;
 }
 
-export const STUDENT_ACTIVITY_FOLLOW_UP_EXEMPT_OUTCOMES = [
-  "wrong_number",
-  "completed",
-  "dropout",
-  "payment_submitted",
-];
-
-export const ACTIVITY_FOLLOW_UP_MAX_DAYS = 4;
-
 export function studentActivityRequiresFollowUp(outcome) {
-  return Boolean(outcome) && !STUDENT_ACTIVITY_FOLLOW_UP_EXEMPT_OUTCOMES.includes(outcome);
+  return Boolean(outcome) && !studentActivityFollowUpConfig.exemptOutcomes.includes(outcome);
 }
 
 export function activityFollowUpMinDateTime(serverDate) {
@@ -166,7 +222,7 @@ export function activityFollowUpMinDateTime(serverDate) {
 }
 
 export function activityFollowUpMaxDateTime(serverDate) {
-  return followUpMaxDateTime(addCalendarDaysDate(serverDate, ACTIVITY_FOLLOW_UP_MAX_DAYS));
+  return followUpMaxDateTime(addCalendarDaysDate(serverDate, getActivityFollowUpMaxDays()));
 }
 
 /**
@@ -184,9 +240,10 @@ export function validateRequiredActivityFollowUp(followUpValue, serverDate) {
     return "Next payment follow-up must be on or after the server date.";
   }
 
-  const maxDate = addCalendarDaysDate(serverDay, ACTIVITY_FOLLOW_UP_MAX_DAYS);
+  const maxDays = getActivityFollowUpMaxDays();
+  const maxDate = addCalendarDaysDate(serverDay, maxDays);
   if (maxDate && parsed.followUpDay > maxDate) {
-    return `Next payment follow-up must be within ${ACTIVITY_FOLLOW_UP_MAX_DAYS} days.`;
+    return `Next payment follow-up must be within ${maxDays} days.`;
   }
   return null;
 }

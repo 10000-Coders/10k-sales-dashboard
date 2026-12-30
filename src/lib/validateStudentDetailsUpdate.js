@@ -1,10 +1,12 @@
 import { normalizeMobile } from "@/lib/studentFormValidations";
 import { validatePaymentOfferedFields } from "@/lib/paymentOffered";
+import { toFullAmount } from "@/lib/paymentValidation";
 
 /** The database stores amounts divided by 10; forms work with the full amount. */
 function fullOfferedAmount(stored) {
   if (stored == null || stored === "") return "";
-  return String(Math.round(Number(stored) * 1000) / 100);
+  const full = toFullAmount(stored);
+  return full == null ? "" : String(full);
 }
 
 export function studentDetailsFromStudent(student) {

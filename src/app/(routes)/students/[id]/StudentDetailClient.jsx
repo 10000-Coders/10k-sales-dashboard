@@ -32,12 +32,15 @@ import { useFollowUp } from "@/context/FollowUpProvider";
 import {
   activityFollowUpMaxDateTime,
   activityFollowUpMinDateTime,
-  isPaymentFollowUpRequired,
+  enteredAmountExceedsStored,
+  isEnteredPaymentFollowUpRequired,
   isProofScreenshotRequired,
   isTransactionIdRequired,
   paymentReceiversForMode,
   studentActivityRequiresFollowUp,
   toApiDateTime,
+  toFullAmount,
+  toStoredAmount,
   validateRequiredActivityFollowUp,
   validateRequiredPaymentFollowUp,
 } from "@/lib/paymentValidation";
@@ -45,6 +48,13 @@ import { useDefaultServerPaymentDate } from "@/hooks/useDefaultServerPaymentDate
 import { useSalesBatchDropdown } from "@/hooks/useSalesData";
 import StudentDetailsEditForm from "@/components/students/StudentDetailsEditForm";
 import { COURSE_LABELS, LEAD_COURSE_VALUES } from "@/constants/leadCourse";
+import { getLeadOutcomeLabel } from "@/constants/leadStatus";
+import {
+  STUDENT_ACTIVITY_NOTES_MAX_LENGTH,
+  STUDENT_ACTIVITY_OUTCOMES,
+  canEditStudentDetails,
+  formatStudentOutcome,
+} from "@/constants/studentActivity";
 import { paymentOfferedTypeLabel } from "@/lib/paymentOffered";
 import { getStudentsListHref } from "@/lib/studentsFiltersUrl";
 
@@ -62,48 +72,12 @@ const ACTIVITY_TYPES = [
   { value: "whatsapp", label: "WhatsApp" },
 ];
 
-/** Payment / pending-amount follow-up outcomes (matches backend StudentOutcome). */
-const STUDENT_ACTIVITY_OUTCOMES = [
-  { value: "not_answered", label: "Not Answered" },
-  { value: "callback", label: "Callback Scheduled" },
-  { value: "pending_reminder", label: "Pending Amount — Reminded" },
-  { value: "payment_promised", label: "Promised to Pay" },
-  { value: "partial_discussed", label: "Partial Payment Discussed" },
-  { value: "payment_submitted", label: "Payment Submitted (Proof Pending)" },
-  { value: "cannot_pay_now", label: "Cannot Pay Now" },
-  { value: "refused_payment", label: "Refused to Pay" },
-  { value: "wrong_number", label: "Wrong Number" },
-  { value: "completed", label: "Completed" },
-  { value: "dropout", label: "Drop Out" },
-  { value: "other", label: "Other" },
-];
-
-const STUDENT_OUTCOME_LABELS = Object.fromEntries(
-  STUDENT_ACTIVITY_OUTCOMES.map((o) => [o.value, o.label])
-);
-
-function formatStudentOutcome(outcome, outcomeLabel) {
-  if (outcomeLabel) return outcomeLabel;
-  if (outcome && STUDENT_OUTCOME_LABELS[outcome]) return STUDENT_OUTCOME_LABELS[outcome];
-  return outcome ? outcome.replace(/_/g, " ") : "—";
-}
-
-const LEAD_OUTCOME_LABELS = {
-  not_answered: "Not Answered",
-  interested: "Interested",
-  not_interested: "Not Interested",
-  callback: "Callback",
-  wrong_number: "Wrong Number",
-  enrolled: "Enrolled",
-  other: "Other",
-};
-
 function formatActivityOutcome(activity) {
   if (activity?.outcome_label) return activity.outcome_label;
   if (activity?.subject_type === "student") {
     return formatStudentOutcome(activity.outcome, null);
   }
-  return LEAD_OUTCOME_LABELS[activity?.outcome] || activity?.outcome?.replace(/_/g, " ") || "—";
+  return getLeadOutcomeLabel(activity?.outcome);
 }
 
 function getActivityIcon(type) {
@@ -495,27 +469,19 @@ export default function StudentDetailClient() {
         : null;
   
   const isFullyPaid = offeredAmount != null && committedAmount >= offeredAmount;
-  // Saved amounts are divided by 10; the payment form and pending display use full amounts.
-  const toFullAmount = (saved) => Math.round(saved * 1000) / 100;
-  const offeredAmountFull = offeredAmount != null ? toFullAmount(offeredAmount) : null;
-  const totalPaidFull = toFullAmount(totalPaid);
-  const pendingAmountFull = pendingAmount != null ? toFullAmount(pendingAmount) : null;
-  const maxPaymentInput = pendingAmountFull;
-  const followUpRequired = isPaymentFollowUpRequired(paymentForm.amount, pendingAmountFull);
+  // Saved amounts are divided by 10 and shown as stored. The payment form still accepts the full entered amount.
+  const maxPaymentInput = pendingAmount != null ? toFullAmount(pendingAmount) : null;
+  const followUpRequired = isEnteredPaymentFollowUpRequired(paymentForm.amount, pendingAmount);
   const canManageCourseBatch = user?.role === "manager" || user?.role === "super_admin";
-  const canEditDetails = [
-    "varshini10kcoders@gmail.com",
-    "sridhar10kcoders@gmail.com",
-    "subbareddyarikatla8@gmail.com",
-  ].includes(user?.email?.toLowerCase());
+  const canEditDetails = canEditStudentDetails(user?.email);
   const primaryFollowUpPayment = getPrimaryPaymentForFollowUp(payments);
 
   const handleLogStudentActivity = async (e) => {
     e.preventDefault();
     if (!id) return;
     const trimmedNotes = (activityForm.notes || "").trim();
-    if (trimmedNotes.length > 200) {
-      setActivityError("Notes must be 200 characters or less.");
+    if (trimmedNotes.length > STUDENT_ACTIVITY_NOTES_MAX_LENGTH) {
+      setActivityError(`Notes must be ${STUDENT_ACTIVITY_NOTES_MAX_LENGTH} characters or less.`);
       return;
     }
     if (!activityForm.outcome) {
@@ -596,9 +562,10 @@ export default function StudentDetailClient() {
       return;
     }
     const newAmount = Number(paymentForm.amount);
-    if (offeredAmount != null && totalPaid + newAmount / 10 > offeredAmount) {
+    const storedNewAmount = toStoredAmount(newAmount);
+    if (offeredAmount != null && storedNewAmount != null && totalPaid + storedNewAmount > offeredAmount) {
       setPaymentError(
-        `Total payments would exceed offered amount. Offered: ₹ ${toFullAmount(offeredAmount).toLocaleString()}, already paid: ₹ ${toFullAmount(totalPaid).toLocaleString()}, remaining: ₹ ${toFullAmount(pendingAmount).toLocaleString()}.`
+        `Total payments would exceed offered amount. Offered: ₹ ${offeredAmount.toLocaleString()}, already paid: ₹ ${totalPaid.toLocaleString()}, remaining: ₹ ${pendingAmount.toLocaleString()}.`
       );
       return;
     }
@@ -607,7 +574,7 @@ export default function StudentDetailClient() {
       setPaymentError("Payment date is required.");
       return;
     }
-    const followUpNeeded = isPaymentFollowUpRequired(paymentForm.amount, pendingAmountFull);
+    const followUpNeeded = isEnteredPaymentFollowUpRequired(paymentForm.amount, pendingAmount);
     if (followUpNeeded) {
       const followUpError = validateRequiredPaymentFollowUp(
         paymentForm.next_payment_follow_up_at,
@@ -846,7 +813,7 @@ export default function StudentDetailClient() {
           )}
           {!detailsEditing && student.payment_offered != null && (
             <p className="text-sm text-muted-foreground">
-              Offered amount: ₹ {offeredAmountFull.toLocaleString()}
+              Offered amount: ₹ {offeredAmount.toLocaleString()}
               {student.payment_offered_type ? (
                 <> · Type: {paymentOfferedTypeLabel(student.payment_offered_type)}</>
               ) : null}
@@ -854,7 +821,7 @@ export default function StudentDetailClient() {
                 <>
                   {" "}
                   · <span className="font-medium text-orange-700 dark:text-orange-400">
-                    Due: ₹ {pendingAmountFull.toLocaleString()}
+                    Due: ₹ {pendingAmount.toLocaleString()}
                   </span>
                 </>
               )}
@@ -1033,9 +1000,9 @@ export default function StudentDetailClient() {
         <CardContent className="space-y-4">
           {offeredAmount != null && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md bg-muted/50 px-4 py-3 text-sm">
-              <span><strong>Offered:</strong> ₹ {offeredAmountFull.toLocaleString()}</span>
-              <span><strong>Paid so far:</strong> ₹ {totalPaidFull.toLocaleString()}</span>
-              <span><strong>Pending:</strong> ₹ {pendingAmountFull.toLocaleString()}</span>
+              <span><strong>Offered:</strong> ₹ {offeredAmount.toLocaleString()}</span>
+              <span><strong>Paid so far:</strong> ₹ {totalPaid.toLocaleString()}</span>
+              <span><strong>Pending:</strong> ₹ {pendingAmount.toLocaleString()}</span>
               {primaryFollowUpPayment && (
                 <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                   <strong>Next payment follow-up:</strong>
@@ -1071,7 +1038,7 @@ export default function StudentDetailClient() {
                     setPaymentForm((p) => ({
                       ...p,
                       amount,
-                      next_payment_follow_up_at: isPaymentFollowUpRequired(amount, pendingAmountFull)
+                      next_payment_follow_up_at: isEnteredPaymentFollowUpRequired(amount, pendingAmount)
                         ? p.next_payment_follow_up_at
                         : "",
                     }));
@@ -1079,7 +1046,7 @@ export default function StudentDetailClient() {
                   }}
                   placeholder={maxPaymentInput != null ? `Max ₹ ${maxPaymentInput.toLocaleString()}` : undefined}
                 />
-                {offeredAmount != null && paymentForm.amount && Number(paymentForm.amount) / 10 > pendingAmount && (
+                {offeredAmount != null && paymentForm.amount && enteredAmountExceedsStored(paymentForm.amount, pendingAmount) && (
                   <p className="mt-1 text-sm text-destructive">
                     Amount exceeds remaining. Max: ₹ {maxPaymentInput.toLocaleString()}.
                   </p>
@@ -1214,7 +1181,7 @@ export default function StudentDetailClient() {
               <TableBody>
                 {payments.map((p) => (
                   <TableRow key={p.id}>
-                    <TableCell className="font-medium">₹ {toFullAmount(Number(p.amount)).toLocaleString()}</TableCell>
+                    <TableCell className="font-medium">₹ {Number(p.amount).toLocaleString()}</TableCell>
                     <TableCell>{formatDate(p.payment_date)}</TableCell>
                     <TableCell>
                       {p.next_payment_follow_up_at ? (
@@ -1380,9 +1347,9 @@ export default function StudentDetailClient() {
                 <textarea
                   value={activityForm.notes}
                   onChange={(e) => setActivityForm((p) => ({ ...p, notes: e.target.value }))}
-                  placeholder="Optional notes (max 200 chars)"
+                  placeholder={`Optional notes (max ${STUDENT_ACTIVITY_NOTES_MAX_LENGTH} chars)`}
                   rows={2}
-                  maxLength={200}
+                  maxLength={STUDENT_ACTIVITY_NOTES_MAX_LENGTH}
                   className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                 />
               </div>
@@ -1521,7 +1488,7 @@ export default function StudentDetailClient() {
                         <dt className="text-muted-foreground">Offered amount</dt>
                         <dd className="font-semibold">
                           {(selectedPayment.student_payment_offered != null || student?.payment_offered != null)
-                            ? `₹ ${toFullAmount(Number(selectedPayment.student_payment_offered ?? student?.payment_offered)).toLocaleString()}`
+                            ? `₹ ${Number(selectedPayment.student_payment_offered ?? student?.payment_offered).toLocaleString()}`
                             : "—"}
                         </dd>
                       </div>
@@ -1533,7 +1500,7 @@ export default function StudentDetailClient() {
                     <dl className="grid gap-3 text-sm">
                       <div className="flex flex-wrap justify-between gap-2">
                         <dt className="text-muted-foreground">Amount</dt>
-                        <dd className="text-lg font-semibold">₹ {toFullAmount(Number(selectedPayment.amount)).toLocaleString()}</dd>
+                        <dd className="text-lg font-semibold">₹ {Number(selectedPayment.amount).toLocaleString()}</dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2">
                         <dt className="text-muted-foreground">Date</dt>
