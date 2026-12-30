@@ -41,6 +41,7 @@ import {
   toApiDateTime,
   toFullAmount,
   toStoredAmount,
+  validateFutureFollowUpDateTime,
   validateRequiredActivityFollowUp,
   validateRequiredPaymentFollowUp,
 } from "@/lib/paymentValidation";
@@ -402,6 +403,13 @@ export default function StudentDetailClient() {
     if (trimmed && !apiValue) {
       setFollowUpError("Choose a valid follow-up date and time.");
       return;
+    }
+    if (trimmed) {
+      const futureError = validateFutureFollowUpDateTime(trimmed);
+      if (futureError) {
+        setFollowUpError(futureError);
+        return;
+      }
     }
     setFollowUpSaving(true);
     setFollowUpError(null);
@@ -842,6 +850,7 @@ export default function StudentDetailClient() {
                   <Input
                     type="datetime-local"
                     className="h-9 w-auto min-w-[220px] text-sm"
+                    min={activityFollowUpMinDateTime(serverDate)}
                     value={headerFollowUpValue}
                     onChange={(e) => {
                       setHeaderFollowUpValue(e.target.value);
@@ -1512,6 +1521,7 @@ export default function StudentDetailClient() {
                           <Input
                             type="datetime-local"
                             className="h-9 max-w-xs text-sm"
+                            min={activityFollowUpMinDateTime(serverDate)}
                             value={followUpEditValue}
                             onChange={(e) => {
                               setFollowUpEditValue(e.target.value);

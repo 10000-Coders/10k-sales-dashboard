@@ -89,6 +89,7 @@ export async function fetchServerDate() {
       .then(({ default: axios }) => axios.get("/server-date/"))
       .then(({ data }) => {
         applyStudentActivityFollowUpConfig(data);
+        applyServerClock(data);
         const date = dateOnly(data?.date);
         if (!date) throw new Error("Server date missing");
         return date;
@@ -154,6 +155,80 @@ const FOLLOW_UP_DAY_END = "T23:59";
 const API_MIDNIGHT_SUFFIX = "T00:00:00";
 const DATETIME_LOCAL_LENGTH = 16;
 const DATE_ONLY_LENGTH = 10;
+const SERVER_TIME_ZONE = "Asia/Kolkata";
+const SERVER_UTC_OFFSET = "+05:30";
+const MINUTE_MS = 60 * 1000;
+
+let serverClock = {
+  nowMs: null,
+  fetchedAtMs: null,
+};
+
+function applyServerClock(data) {
+  const parsed = Date.parse(data?.datetime);
+  if (!Number.isFinite(parsed)) return;
+  serverClock = {
+    nowMs: parsed,
+    fetchedAtMs: Date.now(),
+  };
+}
+
+function currentServerNowMs() {
+  if (serverClock.nowMs == null || serverClock.fetchedAtMs == null) return null;
+  return serverClock.nowMs + (Date.now() - serverClock.fetchedAtMs);
+}
+
+function kolkataDateTimeLocalFromMs(ms) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: SERVER_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const hour = values.hour === "24" ? "00" : values.hour;
+  return `${values.year}-${values.month}-${values.day}T${hour}:${values.minute}`;
+}
+
+function parseKolkataDateTimeLocal(value) {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec((value || "").trim());
+  if (!match) return null;
+  const parsed = new Date(`${match[1]}T${match[2]}:${match[3]}:00${SERVER_UTC_OFFSET}`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function nextMinuteMs(ms) {
+  return Math.floor(ms / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
+}
+
+function laterDateTimeLocal(first, second) {
+  if (!first) return second;
+  if (!second) return first;
+  return first > second ? first : second;
+}
+
+function futureFollowUpMinDateTime() {
+  const serverNowMs = currentServerNowMs();
+  if (serverNowMs == null) return undefined;
+  return kolkataDateTimeLocalFromMs(nextMinuteMs(serverNowMs));
+}
+
+export function validateFutureFollowUpDateTime(followUpValue) {
+  const trimmed = (followUpValue || "").trim();
+  if (!trimmed) return null;
+  const followUpAt = parseKolkataDateTimeLocal(trimmed);
+  if (!followUpAt) {
+    return "Enter a valid follow-up date and time.";
+  }
+  const serverNowMs = currentServerNowMs();
+  if (serverNowMs != null && followUpAt.getTime() <= serverNowMs) {
+    return "Next payment follow-up must be in the future.";
+  }
+  return null;
+}
 
 export function followUpMinDateTime(dateStr) {
   return dateStr ? `${dateStr}${FOLLOW_UP_DAY_START}` : undefined;
@@ -164,7 +239,7 @@ export function followUpMaxDateTime(dateStr) {
 }
 
 export function paymentFollowUpMinDateTime(paymentDate) {
-  return followUpMinDateTime(paymentDate);
+  return laterDateTimeLocal(followUpMinDateTime(paymentDate), futureFollowUpMinDateTime());
 }
 
 export function paymentFollowUpMaxDateTime(paymentDate) {
@@ -210,7 +285,7 @@ export function validateRequiredPaymentFollowUp(followUpValue, paymentDate) {
   if (maxDate && parsed.followUpDay > maxDate) {
     return "Next payment follow-up must be within one month of the payment date.";
   }
-  return null;
+  return validateFutureFollowUpDateTime(followUpValue);
 }
 
 export function studentActivityRequiresFollowUp(outcome) {
@@ -218,7 +293,7 @@ export function studentActivityRequiresFollowUp(outcome) {
 }
 
 export function activityFollowUpMinDateTime(serverDate) {
-  return followUpMinDateTime(serverDate);
+  return futureFollowUpMinDateTime() ?? followUpMinDateTime(serverDate);
 }
 
 export function activityFollowUpMaxDateTime(serverDate) {
@@ -232,6 +307,17 @@ export function activityFollowUpMaxDateTime(serverDate) {
 export function validateRequiredActivityFollowUp(followUpValue, serverDate) {
   const parsed = requiredFollowUpDay(followUpValue);
   if (parsed.error) return parsed.error;
+
+  const followUpAt = parseKolkataDateTimeLocal(followUpValue);
+  if (!followUpAt) {
+    return "Enter a valid follow-up date and time.";
+  }
+
+  const serverNowMs = currentServerNowMs();
+  if (serverNowMs != null && followUpAt.getTime() <= serverNowMs) {
+    return "Next payment follow-up must be in the future.";
+  }
+
   if (!serverDate) return null;
 
   const serverDay = dateOnly(serverDate);
