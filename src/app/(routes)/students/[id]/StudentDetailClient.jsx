@@ -36,12 +36,13 @@ import {
   isEnteredPaymentFollowUpRequired,
   isProofScreenshotRequired,
   isTransactionIdRequired,
+  paymentFollowUpMaxDateTime,
+  paymentFollowUpMinDateTime,
   paymentReceiversForMode,
   studentActivityRequiresFollowUp,
   toApiDateTime,
   toFullAmount,
   toStoredAmount,
-  validateFutureFollowUpDateTime,
   validateRequiredActivityFollowUp,
   validateRequiredPaymentFollowUp,
 } from "@/lib/paymentValidation";
@@ -404,10 +405,11 @@ export default function StudentDetailClient() {
       setFollowUpError("Choose a valid follow-up date and time.");
       return;
     }
-    if (trimmed) {
-      const futureError = validateFutureFollowUpDateTime(trimmed);
-      if (futureError) {
-        setFollowUpError(futureError);
+    if (trimmed || hasAmountDue) {
+      const payment = payments.find((p) => p.id === paymentId);
+      const followUpValidationError = validateRequiredPaymentFollowUp(trimmed, payment?.payment_date);
+      if (followUpValidationError) {
+        setFollowUpError(followUpValidationError);
         return;
       }
     }
@@ -476,6 +478,8 @@ export default function StudentDetailClient() {
         ? Math.max(0, offeredAmount - committedAmount)
         : null;
   
+  // The backend rejects clearing the follow-up while an amount is due.
+  const hasAmountDue = pendingAmount != null && pendingAmount > 0;
   const isFullyPaid = offeredAmount != null && committedAmount >= offeredAmount;
   // Saved amounts are divided by 10 and shown as stored. The payment form still accepts the full entered amount.
   const maxPaymentInput = pendingAmount != null ? toFullAmount(pendingAmount) : null;
@@ -871,12 +875,17 @@ export default function StudentDetailClient() {
               <div className="flex flex-wrap items-end gap-2">
                 <div className="grid gap-1">
                   <Label className="text-xs text-muted-foreground">
-                    Next payment follow-up (optional — clear field and save to remove)
+                    {hasAmountDue ? (
+                      <>Next payment follow-up <span className="text-destructive">*</span></>
+                    ) : (
+                      "Next payment follow-up (optional — clear field and save to remove)"
+                    )}
                   </Label>
                   <Input
                     type="datetime-local"
                     className="h-9 w-auto min-w-[220px] text-sm"
-                    min={activityFollowUpMinDateTime(serverDate)}
+                    min={paymentFollowUpMinDateTime(primaryFollowUpPayment.payment_date)}
+                    max={paymentFollowUpMaxDateTime(primaryFollowUpPayment.payment_date)}
                     value={headerFollowUpValue}
                     onChange={(e) => {
                       setHeaderFollowUpValue(e.target.value);
@@ -891,14 +900,14 @@ export default function StudentDetailClient() {
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={followUpSaving}
+                  disabled={followUpSaving || (hasAmountDue && !headerFollowUpValue)}
                   onClick={() =>
                     handleUpdatePaymentFollowUp(primaryFollowUpPayment.id, headerFollowUpValue)
                   }
                 >
                   {followUpSaving ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : headerFollowUpValue ? (
+                  ) : headerFollowUpValue || hasAmountDue ? (
                     "Save follow-up"
                   ) : (
                     "Clear follow-up"
@@ -1547,7 +1556,8 @@ export default function StudentDetailClient() {
                           <Input
                             type="datetime-local"
                             className="h-9 max-w-xs text-sm"
-                            min={activityFollowUpMinDateTime(serverDate)}
+                            min={paymentFollowUpMinDateTime(selectedPayment.payment_date)}
+                            max={paymentFollowUpMaxDateTime(selectedPayment.payment_date)}
                             value={followUpEditValue}
                             onChange={(e) => {
                               setFollowUpEditValue(e.target.value);
@@ -1567,14 +1577,14 @@ export default function StudentDetailClient() {
                             type="button"
                             size="sm"
                             variant="secondary"
-                            disabled={followUpSaving}
+                            disabled={followUpSaving || (hasAmountDue && !followUpEditValue)}
                             onClick={() =>
                               handleUpdatePaymentFollowUp(selectedPayment.id, followUpEditValue)
                             }
                           >
                             {followUpSaving ? (
                               <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : followUpEditValue ? (
+                            ) : followUpEditValue || hasAmountDue ? (
                               "Save follow-up date"
                             ) : (
                               "Clear follow-up"

@@ -99,7 +99,9 @@ export async function fetchServerDate() {
         throw error;
       });
   }
-  return serverDatePromise;
+  const fetchedDate = await serverDatePromise;
+  // The response is cached, so read today from the running clock, not from the cached date.
+  return currentServerDate() ?? fetchedDate;
 }
 
 /** True when the typed amount is greater than 0 and less than remaining due. */
@@ -200,6 +202,12 @@ function parseKolkataDateTimeLocal(value) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/** Today in the server time zone (YYYY-MM-DD), or null before the server clock is known. */
+export function currentServerDate() {
+  const serverNowMs = currentServerNowMs();
+  return serverNowMs == null ? null : dateOnly(kolkataDateTimeLocalFromMs(serverNowMs));
+}
+
 function nextMinuteMs(ms) {
   return Math.floor(ms / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
 }
@@ -239,11 +247,18 @@ export function followUpMaxDateTime(dateStr) {
 }
 
 export function paymentFollowUpMinDateTime(paymentDate) {
-  return laterDateTimeLocal(followUpMinDateTime(paymentDate), futureFollowUpMinDateTime());
+  return laterDateTimeLocal(followUpMinDateTime(dateOnly(paymentDate)), futureFollowUpMinDateTime());
+}
+
+/** Last allowed follow-up day: one month from the payment date or today, whichever is later. */
+function paymentFollowUpMaxDate(paymentDate) {
+  const paymentDay = dateOnly(paymentDate);
+  if (!paymentDay) return null;
+  return addOneCalendarMonthDate(laterDateTimeLocal(paymentDay, currentServerDate()));
 }
 
 export function paymentFollowUpMaxDateTime(paymentDate) {
-  return followUpMaxDateTime(addOneCalendarMonthDate(paymentDate));
+  return followUpMaxDateTime(paymentFollowUpMaxDate(paymentDate));
 }
 
 /** API payload from date (YYYY-MM-DD) or datetime-local. */
@@ -267,7 +282,7 @@ function requiredFollowUpDay(followUpValue) {
 }
 
 /**
- * Validate a required Add payment follow-up datetime.
+ * Validate a required payment follow-up datetime. Matches the backend create and update rules.
  * @returns {string | null} error message, or null when valid
  */
 export function validateRequiredPaymentFollowUp(followUpValue, paymentDate) {
@@ -281,9 +296,9 @@ export function validateRequiredPaymentFollowUp(followUpValue, paymentDate) {
     return "Next payment follow-up must be on or after the payment date.";
   }
 
-  const maxDate = addOneCalendarMonthDate(paymentDay);
+  const maxDate = paymentFollowUpMaxDate(paymentDay);
   if (maxDate && parsed.followUpDay > maxDate) {
-    return "Next payment follow-up must be within one month of the payment date.";
+    return "Next payment follow-up must be within one month of the payment date or today, whichever is later.";
   }
   return validateFutureFollowUpDateTime(followUpValue);
 }
