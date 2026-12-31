@@ -739,7 +739,17 @@ export default function StudentDetailClient() {
     );
   }
 
-  const displayStatusBadge = getDisplayStatusBadgeClass(student.display_status);
+  const displayStatuses =
+    Array.isArray(student.display_statuses) && student.display_statuses.length
+      ? student.display_statuses
+      : [student.display_status].filter(Boolean);
+  const displayStatusLabels = {
+    paid: "Paid",
+    verification_pending: "Verification Pending",
+    due: "Due",
+    draft: "Draft",
+    rejected: "Rejected",
+  };
 
   return (
     <div className="flex w-full max-w-full flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
@@ -760,12 +770,28 @@ export default function StudentDetailClient() {
               </CardDescription>
             </div>
             <div className="flex flex-col items-start gap-2 sm:items-end">
-              <span className={cn("rounded-full px-3 py-1 text-sm font-medium", displayStatusBadge)}>
-                {student.display_status_label ?? "—"}
-                {student.is_moved_to_batch && (
-                  <span className="ml-1.5 opacity-90">· Moved to batch</span>
+              <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                {displayStatuses.length ? (
+                  displayStatuses.map((statusKey) => (
+                    <span
+                      key={statusKey}
+                      className={cn(
+                        "rounded-full px-3 py-1 text-sm font-medium",
+                        getDisplayStatusBadgeClass(statusKey)
+                      )}
+                    >
+                      {displayStatusLabels[statusKey] || student.display_status_label || "—"}
+                    </span>
+                  ))
+                ) : (
+                  <span className="rounded-full bg-muted px-3 py-1 text-sm font-medium">—</span>
                 )}
-              </span>
+                {student.is_moved_to_batch && (
+                  <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-medium text-blue-800">
+                    Moved to batch
+                  </span>
+                )}
+              </div>
               {canEditDetails && !detailsEditing && (
                 <Button
                   type="button"

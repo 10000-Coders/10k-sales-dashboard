@@ -45,6 +45,8 @@ export const FollowUpNotification = () => {
   const [isOpen, setIsOpen] = useState(false);
   /** Default: follow-ups. Notifications list opens only via footer link. */
   const [panel, setPanel] = useState("followups");
+  /** all | lead | student — footer View leads / View students filter this list in place. */
+  const [followUpScope, setFollowUpScope] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchDebounce, setSearchDebounce] = useState("");
   const dropdownRef = useRef(null);
@@ -60,6 +62,10 @@ export const FollowUpNotification = () => {
 
   const leadCount = activeFollowUps.filter((i) => i.type === "lead").length;
   const studentCount = activeFollowUps.filter((i) => i.type === "student").length;
+  const visibleFollowUps =
+    followUpScope === "all"
+      ? activeFollowUps
+      : activeFollowUps.filter((item) => item.type === followUpScope);
   const badgeCount = activeFollowUps.length + unreadCount;
   // Only mention the types that are present, e.g. "1 student" rather than "0 leads, 1 student".
   const typeSummary = [
@@ -68,6 +74,24 @@ export const FollowUpNotification = () => {
   ]
     .filter(Boolean)
     .join(", ");
+  const followUpTitle =
+    followUpScope === "lead"
+      ? "Lead follow-ups"
+      : followUpScope === "student"
+        ? "Student follow-ups"
+        : "Upcoming Follow-ups";
+  const followUpSummary =
+    followUpScope === "lead"
+      ? plural(visibleFollowUps.length, "lead")
+      : followUpScope === "student"
+        ? plural(visibleFollowUps.length, "student")
+        : `${activeFollowUps.length} active${typeSummary ? ` · ${typeSummary}` : ""}`;
+  const emptyFollowUpMessage =
+    followUpScope === "lead"
+      ? "No urgent lead follow-ups"
+      : followUpScope === "student"
+        ? "No urgent student follow-ups"
+        : "No urgent follow-ups";
 
   useEffect(() => {
     const t = setTimeout(() => setSearchDebounce(searchQuery.trim()), 700);
@@ -85,6 +109,7 @@ export const FollowUpNotification = () => {
   useEffect(() => {
     if (!isOpen) {
       setPanel("followups");
+      setFollowUpScope("all");
       setSearchQuery("");
       setSearchDebounce("");
     }
@@ -143,6 +168,12 @@ export const FollowUpNotification = () => {
     e?.stopPropagation();
     setPanel("notifications");
     setTimeout(() => searchInputRef.current?.focus(), 50);
+  };
+
+  const showFollowUps = (scope) => (e) => {
+    e?.stopPropagation();
+    setPanel("followups");
+    setFollowUpScope(scope);
   };
 
   return (
@@ -325,25 +356,22 @@ export const FollowUpNotification = () => {
           ) : (
             <>
               <div className="flex items-center justify-between border-b px-4 py-3">
-                <h3 className="text-sm font-semibold">Upcoming Follow-ups</h3>
-                <span className="text-xs text-muted-foreground">
-                  {activeFollowUps.length} active
-                  {typeSummary ? ` · ${typeSummary}` : ""}
-                </span>
+                <h3 className="text-sm font-semibold">{followUpTitle}</h3>
+                <span className="text-xs text-muted-foreground">{followUpSummary}</span>
               </div>
               <div className="max-h-[320px] overflow-auto py-2">
-                {activeFollowUps.length === 0 ? (
+                {visibleFollowUps.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-10 text-center">
                     <Calendar className="h-8 w-8 text-muted-foreground/30" />
-                    <p className="mt-2 text-sm text-muted-foreground">No urgent follow-ups</p>
-                    {unreadCount > 0 ? (
+                    <p className="mt-2 text-sm text-muted-foreground">{emptyFollowUpMessage}</p>
+                    {unreadCount > 0 && followUpScope === "all" ? (
                       <p className="mt-1 text-xs text-muted-foreground">
                         {plural(unreadCount, "unread transfer notification")} — open Notifications below
                       </p>
                     ) : null}
                   </div>
                 ) : (
-                  activeFollowUps.map((item) => (
+                  visibleFollowUps.map((item) => (
                     <button
                       key={`${item.type}-${item.id}`}
                       className="flex w-full items-start gap-3 border-b border-muted/30 px-4 py-3 text-left transition-colors hover:bg-muted/50 last:border-0"
@@ -377,15 +405,21 @@ export const FollowUpNotification = () => {
           <div className="flex gap-2 border-t px-4 py-2">
             <Button
               variant="link"
-              className="h-auto flex-1 p-0 text-xs text-primary"
-              onClick={() => navigateTo("/leads")}
+              className={cn(
+                "h-auto flex-1 p-0 text-xs text-primary",
+                panel === "followups" && followUpScope === "lead" && "font-semibold"
+              )}
+              onClick={showFollowUps("lead")}
             >
               View leads
             </Button>
             <Button
               variant="link"
-              className="h-auto flex-1 p-0 text-xs text-primary"
-              onClick={() => navigateTo("/students")}
+              className={cn(
+                "h-auto flex-1 p-0 text-xs text-primary",
+                panel === "followups" && followUpScope === "student" && "font-semibold"
+              )}
+              onClick={showFollowUps("student")}
             >
               View students
             </Button>
