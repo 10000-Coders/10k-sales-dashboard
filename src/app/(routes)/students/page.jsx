@@ -408,6 +408,21 @@ function StudentsPageInner() {
     fetchStudents();
   }, [fetchStudents]);
 
+  const clearFilters = useCallback(() => {
+    setFilterPerson("");
+    setFilterSources([]);
+    setFilterDateFrom("");
+    setFilterDateTo("");
+    setFilterSalesBatch("");
+    setFilterStatus("");
+    setFilterFollowUp("");
+    setSearchQuery("");
+    setSearchDebounce("");
+    setSourceDropdownOpen(false);
+    setPage(1);
+    setError(null);
+  }, []);
+
   const handleExcelDownload = async () => {
     if (!canDownloadExcel || downloadLoading) return;
     setDownloadLoading(true);
@@ -603,22 +618,24 @@ function StudentsPageInner() {
                 />
               </div>
             )}
-            <div className="min-w-[170px]">
+            <div className="min-w-[200px]">
               <Select
                 options={STUDENT_DISPLAY_STATUS_FILTER_OPTIONS}
                 value={selectedStatusOption}
                 onChange={(option) => setFilterStatus(option?.value || "")}
                 isSearchable={false}
+                isClearable
                 styles={filterSelectStyles}
                 aria-label="Filter by status"
               />
             </div>
-            <div className="min-w-[170px]">
+            <div className="min-w-[200px]">
               <Select
                 options={STUDENT_FOLLOW_UP_FILTER_OPTIONS}
                 value={selectedFollowUpOption}
                 onChange={(option) => setFilterFollowUp(option?.value || "")}
                 isSearchable={false}
+                isClearable
                 styles={filterSelectStyles}
                 aria-label="Filter by next follow-up"
               />
@@ -663,6 +680,14 @@ function StudentsPageInner() {
                 aria-label="Filter by sales batch"
               />
             </div>
+            <Button
+              type="button"
+              onClick={clearFilters}
+              disabled={loading}
+              className="h-9 bg-[#FF8000] text-white hover:bg-[#e67300] focus-visible:ring-[#FF8000]/40"
+            >
+              Clear Filter
+            </Button>
           </div>
         </CardHeader>
         <CardContent>
