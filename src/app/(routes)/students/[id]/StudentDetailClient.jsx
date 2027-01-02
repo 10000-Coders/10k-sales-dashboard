@@ -41,7 +41,6 @@ import {
   toApiDateTime,
   toFullAmount,
   toStoredAmount,
-  validateFutureFollowUpDateTime,
   validateRequiredActivityFollowUp,
   validateRequiredPaymentFollowUp,
 } from "@/lib/paymentValidation";
@@ -149,15 +148,6 @@ function formatDateTime(d) {
   return isNaN(dt.getTime()) ? "—" : dt.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-/** datetime-local input value from API ISO string */
-function toDatetimeLocalValue(iso) {
-  if (!iso) return "";
-  const dt = new Date(iso);
-  if (isNaN(dt.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-}
-
 /** Latest payment — follow-up is stored on the most recent payment (matches backend). */
 function getPrimaryPaymentForFollowUp(payments) {
   if (!payments?.length) return null;
@@ -227,10 +217,6 @@ export default function StudentDetailClient() {
   const [rejectReason, setRejectReason] = useState("");
   const [showRejectInput, setShowRejectInput] = useState(false);
   const [verifyingId, setVerifyingId] = useState(null);
-  const [followUpEditValue, setFollowUpEditValue] = useState("");
-  const [followUpSaving, setFollowUpSaving] = useState(false);
-  const [followUpError, setFollowUpError] = useState(null);
-  const [headerFollowUpValue, setHeaderFollowUpValue] = useState("");
   const [editCourse, setEditCourse] = useState("");
   const [editSalesBatch, setEditSalesBatch] = useState("");
   const [editSaving, setEditSaving] = useState(false);
@@ -381,67 +367,6 @@ export default function StudentDetailClient() {
       fetchPaymentReceivers();
     }
   }, [addPaymentOpen, paymentForm.payment_mode, fetchPaymentReceivers]);
-
-  useEffect(() => {
-    if (selectedPayment) {
-      setFollowUpEditValue(toDatetimeLocalValue(selectedPayment.next_payment_follow_up_at));
-      setFollowUpError(null);
-    }
-  }, [selectedPayment]);
-
-  useEffect(() => {
-    setHeaderFollowUpValue(toDatetimeLocalValue(student?.next_payment_follow_up_at));
-  }, [student?.next_payment_follow_up_at]);
-
-  const handleUpdatePaymentFollowUp = async (paymentId, rawValue, onSuccess) => {
-    if (!paymentId) {
-      setFollowUpError("No payment found to update.");
-      return;
-    }
-    const trimmed = (rawValue || "").trim();
-    const apiValue = trimmed ? toApiDateTime(trimmed) : null;
-    if (trimmed && !apiValue) {
-      setFollowUpError("Choose a valid follow-up date and time.");
-      return;
-    }
-    if (trimmed) {
-      const futureError = validateFutureFollowUpDateTime(trimmed);
-      if (futureError) {
-        setFollowUpError(futureError);
-        return;
-      }
-    }
-    setFollowUpSaving(true);
-    setFollowUpError(null);
-    try {
-      const { data } = await axios.patch(
-        `/payments/${paymentId}/`,
-        { next_payment_follow_up_at: apiValue }
-      );
-      invalidateStudentDetailCache();
-      await Promise.all([fetchPayments(), fetchStudent(), fetchActivityHistory()]);
-      setHeaderFollowUpValue(toDatetimeLocalValue(data.next_payment_follow_up_at));
-      if (selectedPayment?.id === paymentId) {
-        setSelectedPayment(data);
-        setFollowUpEditValue(toDatetimeLocalValue(data.next_payment_follow_up_at));
-      }
-      toast.success(apiValue ? "Payment follow-up saved." : "Payment follow-up cleared.");
-      if (updateStudentInFollowUpList && id) {
-        updateStudentInFollowUpList(Number(id), {
-          next_payment_follow_up_at: data.next_payment_follow_up_at ?? null,
-        });
-      }
-      if (onSuccess) onSuccess();
-    } catch (err) {
-      const msg =
-        err.response?.data?.detail ||
-        err.response?.data?.next_payment_follow_up_at?.[0] ||
-        "Failed to update follow-up date.";
-      setFollowUpError(typeof msg === "string" ? msg : "Failed to update follow-up date.");
-    } finally {
-      setFollowUpSaving(false);
-    }
-  };
 
   const handleVerifyPayment = async (paymentId, status, notes = "", onSuccess) => {
     setVerifyingId(paymentId);
@@ -866,47 +791,20 @@ export default function StudentDetailClient() {
               Offered comment: {student.payment_offered_comment.trim()}
             </p>
           )}
-          {primaryFollowUpPayment && (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground">
-                    Next payment follow-up (optional — clear field and save to remove)
-                  </Label>
-                  <Input
-                    type="datetime-local"
-                    className="h-9 w-auto min-w-[220px] text-sm"
-                    min={activityFollowUpMinDateTime(serverDate)}
-                    value={headerFollowUpValue}
-                    onChange={(e) => {
-                      setHeaderFollowUpValue(e.target.value);
-                      setFollowUpError(null);
-                    }}
-                  />
-                </div>
-                {student.next_payment_follow_up_at && (
-                  <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm pb-2" />
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={followUpSaving}
-                  onClick={() =>
-                    handleUpdatePaymentFollowUp(primaryFollowUpPayment.id, headerFollowUpValue)
-                  }
-                >
-                  {followUpSaving ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : headerFollowUpValue ? (
-                    "Save follow-up"
-                  ) : (
-                    "Clear follow-up"
-                  )}
-                </Button>
-              </div>
-              {followUpError && <p className="text-xs text-destructive">{followUpError}</p>}
-            </div>
+          {(primaryFollowUpPayment || student.next_payment_follow_up_at) && (
+            <p className="text-sm text-muted-foreground">
+              Next payment follow-up:{" "}
+              {student.next_payment_follow_up_at ? (
+                <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-medium text-foreground">
+                    {formatDateTime(student.next_payment_follow_up_at)}
+                  </span>
+                  <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm" />
+                </span>
+              ) : (
+                "—"
+              )}
+            </p>
           )}
           {student.college_name && (
             <p className="text-sm text-muted-foreground">
@@ -1042,7 +940,10 @@ export default function StudentDetailClient() {
                 <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                   <strong>Next payment follow-up:</strong>
                   {student.next_payment_follow_up_at ? (
-                    <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm" />
+                    <>
+                      <span>{formatDateTime(student.next_payment_follow_up_at)}</span>
+                      <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm" />
+                    </>
                   ) : (
                     <span className="text-muted-foreground">Not set</span>
                   )}
@@ -1220,7 +1121,10 @@ export default function StudentDetailClient() {
                     <TableCell>{formatDate(p.payment_date)}</TableCell>
                     <TableCell>
                       {p.next_payment_follow_up_at ? (
-                        <FollowUpTimer followUpAt={p.next_payment_follow_up_at} className="text-[11px]" />
+                        <span className="inline-flex flex-col gap-0.5">
+                          <span>{formatDateTime(p.next_payment_follow_up_at)}</span>
+                          <FollowUpTimer followUpAt={p.next_payment_follow_up_at} className="text-[11px]" />
+                        </span>
                       ) : (
                         "—"
                       )}
@@ -1541,45 +1445,20 @@ export default function StudentDetailClient() {
                         <dt className="text-muted-foreground">Date</dt>
                         <dd>{formatDateTime(selectedPayment.payment_date)}</dd>
                       </div>
-                      <div className="space-y-2 sm:col-span-2">
+                      <div className="flex flex-wrap justify-between gap-2">
                         <dt className="text-muted-foreground">Next payment follow-up</dt>
-                        <dd className="space-y-2">
-                          <Input
-                            type="datetime-local"
-                            className="h-9 max-w-xs text-sm"
-                            min={activityFollowUpMinDateTime(serverDate)}
-                            value={followUpEditValue}
-                            onChange={(e) => {
-                              setFollowUpEditValue(e.target.value);
-                              setFollowUpError(null);
-                            }}
-                          />
-                          {selectedPayment.next_payment_follow_up_at && (
-                            <FollowUpTimer
-                              followUpAt={selectedPayment.next_payment_follow_up_at}
-                              className="text-sm"
-                            />
+                        <dd className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                          {selectedPayment.next_payment_follow_up_at ? (
+                            <>
+                              <span>{formatDateTime(selectedPayment.next_payment_follow_up_at)}</span>
+                              <FollowUpTimer
+                                followUpAt={selectedPayment.next_payment_follow_up_at}
+                                className="text-sm"
+                              />
+                            </>
+                          ) : (
+                            "—"
                           )}
-                          {followUpError && (
-                            <p className="text-xs text-destructive">{followUpError}</p>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            disabled={followUpSaving}
-                            onClick={() =>
-                              handleUpdatePaymentFollowUp(selectedPayment.id, followUpEditValue)
-                            }
-                          >
-                            {followUpSaving ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : followUpEditValue ? (
-                              "Save follow-up date"
-                            ) : (
-                              "Clear follow-up"
-                            )}
-                          </Button>
                         </dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2">
