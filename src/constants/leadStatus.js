@@ -139,3 +139,14 @@ export function getCallOutcomeLabel(outcome) {
   if (match) return match.label;
   return String(outcome).replace(/_/g, " ");
 }
+
+/** Label for a stored lead activity outcome, including statuses missing from the call list. */
+export function getLeadOutcomeLabel(outcome) {
+  if (!outcome) return "—";
+  const callMatch = LEAD_CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome);
+  if (callMatch) return callMatch.label;
+  const statusMatch = LEAD_STATUS_FILTER_OPTIONS.find((o) => o.value === outcome);
+  if (statusMatch?.label) return statusMatch.label;
+  if (outcome === "enrolled") return "Enrolled";
+  return String(outcome).replace(/_/g, " ");
+}

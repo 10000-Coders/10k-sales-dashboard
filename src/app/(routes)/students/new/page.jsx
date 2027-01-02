@@ -22,17 +22,19 @@ import { validateEnrollmentForm, canGenerateEnrollmentQr } from "@/lib/validateE
 import { INITIAL_ENROLLMENT_FORM, COURSE_OPTIONS, COURSE_VALUES } from "@/lib/enrollmentFormConstants";
 import StudentEnrollmentFields from "@/components/enrollment/StudentEnrollmentFields";
 import EnrollmentQrModal from "@/components/enrollment/EnrollmentQrModal";
-import { isProofScreenshotRequired, isTransactionIdRequired, paymentReceiversForMode } from "@/lib/paymentValidation";
+import { PaymentFollowUpField } from "@/components/PaymentFollowUpField";
+import {
+  isPaymentFollowUpRequired,
+  isProofScreenshotRequired,
+  isTransactionIdRequired,
+  paymentReceiversForMode,
+  toApiDateTime,
+  toStoredAmount,
+  validateRequiredPaymentFollowUp,
+} from "@/lib/paymentValidation";
+import { useDefaultServerPaymentDate } from "@/hooks/useDefaultServerPaymentDate";
 import { paymentOfferedTypeLabel } from "@/lib/paymentOffered";
 import { QrCode } from "lucide-react";
-
-/** API payload from date (YYYY-MM-DD) or datetime-local */
-function toApiDateTime(value) {
-  if (!value) return null;
-  if (value.length === 10) return `${value}T00:00:00`;
-  if (value.length === 16) return `${value}:00`;
-  return value;
-}
 
 const PAYMENT_MODE_OPTIONS = [
   { value: "upi", label: "UPI" },
@@ -59,7 +61,7 @@ export default function NewStudentPage() {
 
   const [initialPayment, setInitialPayment] = useState({
     amount: "",
-    payment_date: new Date().toISOString().slice(0, 10),
+    payment_date: "",
     next_payment_follow_up_at: "",
     payment_mode: "upi",
     receiver: "",
@@ -154,6 +156,8 @@ export default function NewStudentPage() {
     }
   }, []);
 
+  useDefaultServerPaymentDate(setInitialPayment);
+
   useEffect(() => {
     if (PAYMENT_MODES_NEED_RECEIVER.includes(initialPayment.payment_mode)) {
       fetchPaymentReceivers();
@@ -236,20 +240,25 @@ export default function NewStudentPage() {
     }
     const offeredNum = Number(form.payment_offered);
     const initNum = Number(initialPayment.amount);
-    if (!Number.isNaN(offeredNum) && !Number.isNaN(initNum) && initNum > offeredNum) {
+    const storedOffered = toStoredAmount(offeredNum);
+    const storedInit = toStoredAmount(initNum);
+    if (storedOffered != null && storedInit != null && storedInit > storedOffered) {
       paymentErrors.amount = "Initial payment cannot exceed the offered amount.";
     }
     if (!initialPayment.payment_date) {
       paymentErrors.payment_date = "Initial payment date is required.";
     }
-    if (initialPayment.next_payment_follow_up_at && initialPayment.payment_date) {
-      const followUp = new Date(toApiDateTime(initialPayment.next_payment_follow_up_at));
-      const paymentDate = new Date(`${initialPayment.payment_date}T00:00:00`);
-      if (isNaN(followUp.getTime())) {
-        paymentErrors.next_payment_follow_up_at = "Enter a valid follow-up date and time.";
-      } else if (followUp < paymentDate) {
-        paymentErrors.next_payment_follow_up_at =
-          "Next payment follow-up must be on or after the payment date.";
+    const followUpNeeded = isPaymentFollowUpRequired(
+      toStoredAmount(initialPayment.amount),
+      toStoredAmount(form.payment_offered)
+    );
+    if (followUpNeeded) {
+      const followUpError = validateRequiredPaymentFollowUp(
+        initialPayment.next_payment_follow_up_at,
+        initialPayment.payment_date
+      );
+      if (followUpError) {
+        paymentErrors.next_payment_follow_up_at = followUpError;
       }
     }
     if (!initialPayment.payment_mode) {
@@ -341,10 +350,14 @@ export default function NewStudentPage() {
       if (studentId != null) {
         const formData = new FormData();
         formData.append("amount", Number(initialPayment.amount));
-        formData.append("payment_date", initialPayment.payment_date || new Date().toISOString().slice(0, 10));
-        const followUpValue = (initialPayment.next_payment_follow_up_at || "").trim();
-        const followUpApi = followUpValue ? toApiDateTime(followUpValue) : null;
-        if (followUpApi) {
+        formData.append("payment_date", toApiDateTime(initialPayment.payment_date));
+        if (
+          isPaymentFollowUpRequired(
+            toStoredAmount(initialPayment.amount),
+            toStoredAmount(form.payment_offered)
+          )
+        ) {
+          const followUpApi = toApiDateTime((initialPayment.next_payment_follow_up_at || "").trim());
           formData.append("next_payment_follow_up_at", followUpApi);
         }
         formData.append("payment_mode", initialPayment.payment_mode || "upi");
@@ -377,9 +390,18 @@ export default function NewStudentPage() {
           const msg = Array.isArray(val) ? val[0] : val;
           if (msg && typeof msg === "string") apiErrors[key] = msg;
         }
+        if (apiErrors.next_payment_follow_up_at) {
+          setPaymentFieldErrors((prev) => ({
+            ...prev,
+            next_payment_follow_up_at: apiErrors.next_payment_follow_up_at,
+          }));
+          delete apiErrors.next_payment_follow_up_at;
+        }
         if (Object.keys(apiErrors).length > 0) {
           hasFieldErrors = true;
           setFieldErrors((prev) => ({ ...prev, ...apiErrors }));
+        } else if (data?.next_payment_follow_up_at) {
+          hasFieldErrors = true;
         }
       }
       const msg = data
@@ -503,7 +525,19 @@ export default function NewStudentPage() {
                 max={form.payment_offered || undefined}
                 id="payment-field-amount"
                 value={initialPayment.amount}
-                onChange={(e) => setInitialPayment((p) => ({ ...p, amount: e.target.value }))}
+                onChange={(e) => {
+                  const amount = e.target.value;
+                  setInitialPayment((p) => ({
+                    ...p,
+                    amount,
+                    next_payment_follow_up_at: isPaymentFollowUpRequired(
+                      toStoredAmount(amount),
+                      toStoredAmount(form.payment_offered)
+                    )
+                      ? p.next_payment_follow_up_at
+                      : "",
+                  }));
+                }}
                 placeholder="0"
               />
               {paymentFieldErrors.amount && (
@@ -522,25 +556,21 @@ export default function NewStudentPage() {
                 <p className="mt-1 text-sm text-destructive">{paymentFieldErrors.payment_date}</p>
               )}
             </div>
-            <div>
-              <Label htmlFor="payment-field-next-follow-up">
-                Next payment follow-up at (optional)
-              </Label>
-              <Input
-                type="datetime-local"
+            {isPaymentFollowUpRequired(
+              toStoredAmount(initialPayment.amount),
+              toStoredAmount(form.payment_offered)
+            ) && (
+              <PaymentFollowUpField
                 id="payment-field-next-follow-up"
-                min={initialPayment.payment_date ? `${initialPayment.payment_date}T00:00` : undefined}
+                requiredMark={<span className="text-destructive">*</span>}
+                paymentDate={initialPayment.payment_date}
                 value={initialPayment.next_payment_follow_up_at}
                 onChange={(e) =>
                   setInitialPayment((p) => ({ ...p, next_payment_follow_up_at: e.target.value }))
                 }
+                error={paymentFieldErrors.next_payment_follow_up_at}
               />
-              {paymentFieldErrors.next_payment_follow_up_at && (
-                <p className="mt-1 text-sm text-destructive">
-                  {paymentFieldErrors.next_payment_follow_up_at}
-                </p>
-              )}
-            </div>
+            )}
             <div>
               <Label>Mode <span className="text-destructive">*</span></Label>
               <select

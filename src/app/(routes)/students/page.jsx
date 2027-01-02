@@ -23,7 +23,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import Select from "react-select";
-import { ChevronDown, ChevronLeft, ChevronRight, Loader2, Phone, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Loader2, Phone, Search } from "lucide-react";
+import * as XLSX from "xlsx";
+import useToast from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 import { getLeadCourseLabel } from "@/constants/leadCourse";
 import {
@@ -34,6 +36,10 @@ import { FollowUpTimer } from "@/components/FollowUpTimer";
 import { useFollowUp } from "@/context/FollowUpProvider";
 import StudentEnrollmentAnalytics from "@/components/StudentEnrollmentAnalytics";
 import { saveStudentsFiltersQuery } from "@/lib/studentsFiltersUrl";
+import {
+  STUDENT_DISPLAY_STATUS_FILTER_OPTIONS,
+  STUDENT_FOLLOW_UP_FILTER_OPTIONS,
+} from "@/constants/studentListFilters";
 
 /** Manager and Super Admin see all students; Admin/Counselor see only their own. */
 import withPrivateAuth from "@/components/withPrivateAuth";
@@ -183,12 +189,52 @@ function getStatusLabel(displayStatus, displayStatusLabel) {
   return String(displayStatusLabel).split("·")[0].trim();
 }
 
+function getStudentDisplayStatuses(student) {
+  if (Array.isArray(student?.display_statuses) && student.display_statuses.length) {
+    return student.display_statuses;
+  }
+  return student?.display_status ? [student.display_status] : [];
+}
+
+function formatPendingAmount(amount) {
+  if (amount == null || amount === "") return "—";
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return "—";
+  return `₹ ${n.toLocaleString("en-IN")}`;
+}
+
+function formatExportDateTime(value) {
+  if (!value) return "";
+  const dt = new Date(value);
+  return Number.isNaN(dt.getTime()) ? "" : dt.toLocaleString("en-IN");
+}
+
+const STUDENT_EXCEL_HEADERS = [
+  "Name",
+  "Course",
+  "Sales Batch",
+  "College",
+  "Mobile",
+  "Student of",
+  "Enrolled date",
+  "Next payment follow-up",
+  "Lead activities",
+  "Student activities",
+  "Status",
+  "Pending",
+  "Source",
+  "Lead date",
+];
+
 function StudentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const user = useSelector((state) => state.userAuth?.user);
   const { setUpcomingFollowUpsFromStudents } = useFollowUp();
+  const { showSuccessToast, showErrorToast } = useToast();
   const canSeeAll = canSeeAllStudents(user?.role);
+  const canDownloadExcel = user?.role === "manager";
+  const [downloadLoading, setDownloadLoading] = useState(false);
   const { persons } = useSalesPersons({ enabled: canSeeAll });
   const { salesBatchDropdown, loading: salesBatchesLoading } = useSalesBatchDropdown();
 
@@ -207,6 +253,8 @@ function StudentsPageInner() {
   const [filterSources, setFilterSources] = useState(() =>
     parseCsvParam(searchParams.get("source")),
   );
+  const [filterStatus, setFilterStatus] = useState(() => searchParams.get("status") || "");
+  const [filterFollowUp, setFilterFollowUp] = useState(() => searchParams.get("follow_up") || "");
   const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false);
   const sourceDropdownRef = useRef(null);
   const skipPageResetRef = useRef(true);
@@ -233,7 +281,7 @@ function StudentsPageInner() {
   const fetchStudents = useCallback(async (forceRefresh = false, pageOverride) => {
     const effectivePage = pageOverride ?? page;
     const sourcesKey = filterSources.join(",");
-    const cacheKey = `${searchDebounce}|${filterPerson}|${filterDateFrom}|${filterDateTo}|${filterSalesBatch}|${sourcesKey}|${effectivePage}|${user?.id}`;
+    const cacheKey = `${searchDebounce}|${filterPerson}|${filterDateFrom}|${filterDateTo}|${filterSalesBatch}|${sourcesKey}|${filterStatus}|${filterFollowUp}|${effectivePage}|${user?.id}`;
 
     if (!forceRefresh && studentsCache.key === cacheKey && Date.now() - studentsCache.at < STUDENTS_CACHE_MS) {
       setStudents(studentsCache.data);
@@ -280,6 +328,8 @@ function StudentsPageInner() {
         if (filterDateTo) params.set("created_before", filterDateTo);
         if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
         if (filterSources.length) params.set("lead_source", filterSources.join(","));
+        if (filterStatus) params.set("display_status", filterStatus);
+        if (filterFollowUp) params.set("follow_up", filterFollowUp);
         const { data } = await axios.get(`/students/?${params.toString()}`);
         const list = data?.results ?? (Array.isArray(data) ? data : []);
         const meta = {
@@ -303,7 +353,7 @@ function StudentsPageInner() {
       }
     })();
     await studentsFetchPromise;
-  }, [searchDebounce, canSeeAll, filterPerson, filterDateFrom, filterDateTo, filterSalesBatch, filterSources, page, user?.id, setUpcomingFollowUpsFromStudents]);
+  }, [searchDebounce, canSeeAll, filterPerson, filterDateFrom, filterDateTo, filterSalesBatch, filterSources, filterStatus, filterFollowUp, page, user?.id, setUpcomingFollowUpsFromStudents]);
 
   useEffect(() => {
     const t = setTimeout(() => setSearchDebounce(searchQuery), 3000);
@@ -316,7 +366,7 @@ function StudentsPageInner() {
       return;
     }
     setPage(1);
-  }, [searchDebounce, filterPerson, filterDateFrom, filterDateTo, filterSalesBatch, filterSources]);
+  }, [searchDebounce, filterPerson, filterDateFrom, filterDateTo, filterSalesBatch, filterSources, filterStatus, filterFollowUp]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -325,6 +375,8 @@ function StudentsPageInner() {
     if (filterDateFrom) params.set("date_from", filterDateFrom);
     if (filterDateTo) params.set("date_to", filterDateTo);
     if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+    if (filterStatus) params.set("status", filterStatus);
+    if (filterFollowUp) params.set("follow_up", filterFollowUp);
     if (searchDebounce.trim()) params.set("q", searchDebounce.trim());
     if (page > 1) params.set("page", String(page));
     const qs = params.toString();
@@ -343,6 +395,8 @@ function StudentsPageInner() {
     filterDateFrom,
     filterDateTo,
     filterSalesBatch,
+    filterStatus,
+    filterFollowUp,
     searchDebounce,
     page,
     router,
@@ -352,6 +406,65 @@ function StudentsPageInner() {
     fetchStudents();
   }, [fetchStudents]);
 
+  const handleExcelDownload = async () => {
+    if (!canDownloadExcel || downloadLoading) return;
+    setDownloadLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (searchDebounce.trim()) params.set("search", searchDebounce.trim());
+      if (canSeeAll && filterPerson) params.set("sales_person", filterPerson);
+      if (filterDateFrom) params.set("created_after", filterDateFrom);
+      if (filterDateTo) params.set("created_before", filterDateTo);
+      if (filterSalesBatch) params.set("sales_batch", filterSalesBatch);
+      if (filterSources.length) params.set("lead_source", filterSources.join(","));
+      if (filterStatus) params.set("display_status", filterStatus);
+      if (filterFollowUp) params.set("follow_up", filterFollowUp);
+
+      const qs = params.toString();
+      const { data } = await axios.get(
+        qs ? `/students/excel-sheet-download/?${qs}` : "/students/excel-sheet-download/"
+      );
+      const rows = Array.isArray(data) ? data : [];
+      if (!rows.length) {
+        showErrorToast("No students found for the current filters.", "top-right", "light");
+        return;
+      }
+
+      const sheetRows = rows.map((student) => ({
+        Name: student.student_name || "",
+        Course: formatCourseLabel(student.course) === "—" ? "" : formatCourseLabel(student.course),
+        "Sales Batch": student.sales_batch_name || "",
+        College: student.college_name || "",
+        Mobile: student.student_mobile || "",
+        "Student of": student.sales_person_name || "",
+        "Enrolled date": formatExportDateTime(student.created_at),
+        "Next payment follow-up": formatExportDateTime(student.next_payment_follow_up_at),
+        "Lead activities": student.lead_activities_count ?? 0,
+        "Student activities": student.student_activities_count ?? 0,
+        Status: getStudentDisplayStatuses(student)
+          .map((statusKey) => getStatusLabel(statusKey))
+          .join(", "),
+        Pending: student.amount_due ?? "",
+        Source: getInquirySourceLabel(student.lead_source) || student.lead_source || "",
+        "Lead date": formatExportDateTime(student.lead_created_at),
+      }));
+
+      const worksheet = XLSX.utils.json_to_sheet(sheetRows, { header: STUDENT_EXCEL_HEADERS });
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
+      XLSX.writeFile(workbook, "students.xlsx");
+      showSuccessToast("Excel sheet downloaded successfully", "top-right", "light");
+    } catch (error) {
+      showErrorToast(
+        error.response?.data?.detail || "Failed to download excel sheet",
+        "top-right",
+        "light"
+      );
+    } finally {
+      setDownloadLoading(false);
+    }
+  };
+
   const totalPages = Math.max(1, pagination.total_pages || 1);
   const totalCount = pagination.count ?? 0;
   const currentPage = pagination.page ?? page;
@@ -360,7 +473,7 @@ function StudentsPageInner() {
 
   const salesPersonOptions = useMemo(
     () => [
-      { value: "", label: "All students" },
+      { value: "", label: "All counselors" },
       ...persons.map((p) => ({ value: String(p.id), label: p.name })),
     ],
     [persons]
@@ -427,17 +540,33 @@ function StudentsPageInner() {
         dateFrom={filterDateFrom}
         dateTo={filterDateTo}
         search={searchDebounce}
+        displayStatus={filterStatus}
+        followUp={filterFollowUp}
       />
 
       <Card>
         <CardHeader>
-          <div>
-            <CardTitle className="text-2xl">{canSeeAll ? "All students" : "My students"}</CardTitle>
-            <CardDescription>
-              {canSeeAll
-                ? "Enrolled students. Filter by sales person, lead source, sales batch, or date range."
-                : "Enrolled students from your leads. Filter by name, lead source, or date."}
-            </CardDescription>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="text-2xl">{canSeeAll ? "All students" : "My students"}</CardTitle>
+              <CardDescription>
+                {canSeeAll
+                  ? "Enrolled students. Filter by sales person, status, follow-up, lead source, sales batch, or date range."
+                  : "Enrolled students from your leads. Filter by name, status, follow-up, lead source, or date."}
+              </CardDescription>
+            </div>
+            {canDownloadExcel ? (
+              <button
+                type="button"
+                onClick={handleExcelDownload}
+                disabled={downloadLoading}
+                title="Download all students matching the current filters"
+                className="inline-flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted/50 disabled:opacity-50"
+              >
+                {downloadLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                Excel sheet download
+              </button>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-3 pt-4">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
@@ -464,6 +593,26 @@ function StudentsPageInner() {
                 />
               </div>
             )}
+            <select
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+              className={cn(FILTER_SELECT_CLASS, "min-w-[150px] h-9")}
+              aria-label="Filter by status"
+            >
+              {STUDENT_DISPLAY_STATUS_FILTER_OPTIONS.map((o) => (
+                <option key={o.value || "all-status"} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            <select
+              value={filterFollowUp}
+              onChange={(e) => setFilterFollowUp(e.target.value)}
+              className={cn(FILTER_SELECT_CLASS, "min-w-[160px] h-9")}
+              aria-label="Filter by next follow-up"
+            >
+              {STUDENT_FOLLOW_UP_FILTER_OPTIONS.map((o) => (
+                <option key={o.value || "all-follow-up"} value={o.value}>{o.label}</option>
+              ))}
+            </select>
             <StudentSourceMultiSelect
               id="filter-student-source"
               label="Filter by lead source"
@@ -530,6 +679,7 @@ function StudentsPageInner() {
                     <TableHead className="min-w-[130px]">Next payment follow-up</TableHead>
                     <TableHead className="min-w-[120px]">Activities</TableHead>
                     <TableHead className="min-w-[110px]">Status</TableHead>
+                    <TableHead className="min-w-[110px]">Pending</TableHead>
                     <TableHead className="min-w-[120px]">Source</TableHead>
                     <TableHead className="min-w-[110px]">Lead date</TableHead>
                   </TableRow>
@@ -581,15 +731,23 @@ function StudentsPageInner() {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-1">
-                          <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", getDisplayStatusBadgeClass(s.display_status))}>
-                            {getStatusLabel(s.display_status, s.display_status_label)}
-                          </span>
+                          {getStudentDisplayStatuses(s).map((statusKey) => (
+                            <span
+                              key={statusKey}
+                              className={cn("rounded-full px-2 py-0.5 text-xs font-medium", getDisplayStatusBadgeClass(statusKey))}
+                            >
+                              {getStatusLabel(statusKey)}
+                            </span>
+                          ))}
                           {s.is_moved_to_batch && (
                             <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">
                               Moved
                             </span>
                           )}
                         </div>
+                      </TableCell>
+                      <TableCell className="text-sm font-medium whitespace-nowrap">
+                        {formatPendingAmount(s.amount_due)}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                         {getInquirySourceLabel(s.lead_source) || s.lead_source || "—"}

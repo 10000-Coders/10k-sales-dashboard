@@ -98,6 +98,8 @@ export default function StudentEnrollmentAnalytics({
   dateFrom = "",
   dateTo = "",
   search = "",
+  displayStatus = "",
+  followUp = "",
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -119,6 +121,8 @@ export default function StudentEnrollmentAnalytics({
       if (dateFrom) params.set("created_after", dateFrom);
       if (dateTo) params.set("created_before", dateTo);
       if (search.trim()) params.set("search", search.trim());
+      if (displayStatus) params.set("display_status", displayStatus);
+      if (followUp) params.set("follow_up", followUp);
       const qs = params.toString();
       const suffix = qs ? `?${qs}` : "";
 
@@ -147,7 +151,7 @@ export default function StudentEnrollmentAnalytics({
     } finally {
       setLoading(false);
     }
-  }, [salesPersonId, salesBatchId, sourcesKey, dateFrom, dateTo, search]);
+  }, [salesPersonId, salesBatchId, sourcesKey, dateFrom, dateTo, search, displayStatus, followUp]);
 
   useEffect(() => {
     fetchAnalytics();

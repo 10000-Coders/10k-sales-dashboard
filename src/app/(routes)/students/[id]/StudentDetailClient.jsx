@@ -27,11 +27,35 @@ import { ImageDropzone } from "@/components/ImageDropzone";
 import { cn } from "@/lib/utils";
 import { toast } from "react-toastify";
 import { FollowUpTimer } from "@/components/FollowUpTimer";
+import { PaymentFollowUpField } from "@/components/PaymentFollowUpField";
 import { useFollowUp } from "@/context/FollowUpProvider";
-import { isProofScreenshotRequired, isTransactionIdRequired, paymentReceiversForMode } from "@/lib/paymentValidation";
+import {
+  activityFollowUpMaxDateTime,
+  activityFollowUpMinDateTime,
+  enteredAmountExceedsStored,
+  isEnteredPaymentFollowUpRequired,
+  isProofScreenshotRequired,
+  isTransactionIdRequired,
+  paymentReceiversForMode,
+  studentActivityRequiresFollowUp,
+  toApiDateTime,
+  toFullAmount,
+  toStoredAmount,
+  validateFutureFollowUpDateTime,
+  validateRequiredActivityFollowUp,
+  validateRequiredPaymentFollowUp,
+} from "@/lib/paymentValidation";
+import { useDefaultServerPaymentDate } from "@/hooks/useDefaultServerPaymentDate";
 import { useSalesBatchDropdown } from "@/hooks/useSalesData";
 import StudentDetailsEditForm from "@/components/students/StudentDetailsEditForm";
 import { COURSE_LABELS, LEAD_COURSE_VALUES } from "@/constants/leadCourse";
+import { getLeadOutcomeLabel } from "@/constants/leadStatus";
+import {
+  STUDENT_ACTIVITY_NOTES_MAX_LENGTH,
+  STUDENT_ACTIVITY_OUTCOMES,
+  canEditStudentDetails,
+  formatStudentOutcome,
+} from "@/constants/studentActivity";
 import { paymentOfferedTypeLabel } from "@/lib/paymentOffered";
 import { getStudentsListHref } from "@/lib/studentsFiltersUrl";
 
@@ -49,48 +73,12 @@ const ACTIVITY_TYPES = [
   { value: "whatsapp", label: "WhatsApp" },
 ];
 
-/** Payment / pending-amount follow-up outcomes (matches backend StudentOutcome). */
-const STUDENT_ACTIVITY_OUTCOMES = [
-  { value: "not_answered", label: "Not Answered" },
-  { value: "callback", label: "Callback Scheduled" },
-  { value: "pending_reminder", label: "Pending Amount — Reminded" },
-  { value: "payment_promised", label: "Promised to Pay" },
-  { value: "partial_discussed", label: "Partial Payment Discussed" },
-  { value: "payment_submitted", label: "Payment Submitted (Proof Pending)" },
-  { value: "cannot_pay_now", label: "Cannot Pay Now" },
-  { value: "refused_payment", label: "Refused to Pay" },
-  { value: "wrong_number", label: "Wrong Number" },
-  { value: "completed", label: "Completed" },
-  { value: "dropout", label: "Drop Out" },
-  { value: "other", label: "Other" },
-];
-
-const STUDENT_OUTCOME_LABELS = Object.fromEntries(
-  STUDENT_ACTIVITY_OUTCOMES.map((o) => [o.value, o.label])
-);
-
-function formatStudentOutcome(outcome, outcomeLabel) {
-  if (outcomeLabel) return outcomeLabel;
-  if (outcome && STUDENT_OUTCOME_LABELS[outcome]) return STUDENT_OUTCOME_LABELS[outcome];
-  return outcome ? outcome.replace(/_/g, " ") : "—";
-}
-
-const LEAD_OUTCOME_LABELS = {
-  not_answered: "Not Answered",
-  interested: "Interested",
-  not_interested: "Not Interested",
-  callback: "Callback",
-  wrong_number: "Wrong Number",
-  enrolled: "Enrolled",
-  other: "Other",
-};
-
 function formatActivityOutcome(activity) {
   if (activity?.outcome_label) return activity.outcome_label;
   if (activity?.subject_type === "student") {
     return formatStudentOutcome(activity.outcome, null);
   }
-  return LEAD_OUTCOME_LABELS[activity?.outcome] || activity?.outcome?.replace(/_/g, " ") || "—";
+  return getLeadOutcomeLabel(activity?.outcome);
 }
 
 function getActivityIcon(type) {
@@ -170,14 +158,6 @@ function toDatetimeLocalValue(iso) {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
 
-/** API payload from date (YYYY-MM-DD) or datetime-local */
-function toApiDateTime(value) {
-  if (!value) return null;
-  if (value.length === 10) return `${value}T00:00:00`;
-  if (value.length === 16) return `${value}:00`;
-  return value;
-}
-
 /** Latest payment — follow-up is stored on the most recent payment (matches backend). */
 function getPrimaryPaymentForFollowUp(payments) {
   if (!payments?.length) return null;
@@ -228,7 +208,7 @@ export default function StudentDetailClient() {
   const [addPaymentOpen, setAddPaymentOpen] = useState(false);
   const [paymentForm, setPaymentForm] = useState({
     amount: "",
-    payment_date: new Date().toISOString().slice(0, 10),
+    payment_date: "",
     next_payment_follow_up_at: "",
     payment_mode: "upi",
     receiver: "",
@@ -394,6 +374,8 @@ export default function StudentDetailClient() {
     })();
   }, [id, user?.id, user?.role]);
 
+  const serverDate = useDefaultServerPaymentDate(setPaymentForm);
+
   useEffect(() => {
     if (addPaymentOpen && PAYMENT_MODES_NEED_RECEIVER.includes(paymentForm.payment_mode)) {
       fetchPaymentReceivers();
@@ -421,6 +403,13 @@ export default function StudentDetailClient() {
     if (trimmed && !apiValue) {
       setFollowUpError("Choose a valid follow-up date and time.");
       return;
+    }
+    if (trimmed) {
+      const futureError = validateFutureFollowUpDateTime(trimmed);
+      if (futureError) {
+        setFollowUpError(futureError);
+        return;
+      }
     }
     setFollowUpSaving(true);
     setFollowUpError(null);
@@ -488,42 +477,42 @@ export default function StudentDetailClient() {
         : null;
   
   const isFullyPaid = offeredAmount != null && committedAmount >= offeredAmount;
-  // Saved amounts are divided by 10; the payment form works with full amounts.
-  const toFullAmount = (saved) => Math.round(saved * 1000) / 100;
+  // Saved amounts are divided by 10 and shown as stored. The payment form still accepts the full entered amount.
   const maxPaymentInput = pendingAmount != null ? toFullAmount(pendingAmount) : null;
+  const followUpRequired = isEnteredPaymentFollowUpRequired(paymentForm.amount, pendingAmount);
   const canManageCourseBatch = user?.role === "manager" || user?.role === "super_admin";
-  const canEditDetails = [
-    "varshini10kcoders@gmail.com",
-    "sridhar10kcoders@gmail.com",
-    "subbareddyarikatla8@gmail.com",
-  ].includes(user?.email?.toLowerCase());
+  const canEditDetails = canEditStudentDetails(user?.email);
   const primaryFollowUpPayment = getPrimaryPaymentForFollowUp(payments);
 
   const handleLogStudentActivity = async (e) => {
     e.preventDefault();
     if (!id) return;
     const trimmedNotes = (activityForm.notes || "").trim();
-    if (trimmedNotes.length > 200) {
-      setActivityError("Notes must be 200 characters or less.");
+    if (trimmedNotes.length > STUDENT_ACTIVITY_NOTES_MAX_LENGTH) {
+      setActivityError(`Notes must be ${STUDENT_ACTIVITY_NOTES_MAX_LENGTH} characters or less.`);
       return;
     }
     if (!activityForm.outcome) {
       setActivityError("Select an outcome before logging the activity.");
       return;
     }
+    const followUpRequired = studentActivityRequiresFollowUp(activityForm.outcome);
+    if (followUpRequired) {
+      const followUpError = validateRequiredActivityFollowUp(
+        activityForm.next_follow_up_at,
+        serverDate
+      );
+      if (followUpError) {
+        setActivityError(followUpError);
+        return;
+      }
+    }
     setActivitySubmitting(true);
     setActivityError(null);
     try {
-      const followUpTrimmed = (activityForm.next_follow_up_at || "").trim();
-      let followUpApi = null;
-      if (followUpTrimmed) {
-        followUpApi = toApiDateTime(followUpTrimmed);
-        if (!followUpApi) {
-          setActivityError("Enter a valid follow-up date and time.");
-          setActivitySubmitting(false);
-          return;
-        }
-      }
+      const followUpApi = followUpRequired
+        ? toApiDateTime((activityForm.next_follow_up_at || "").trim())
+        : null;
       const payload = {
         activity_type: activityForm.activity_type,
         outcome: activityForm.outcome,
@@ -550,7 +539,12 @@ export default function StudentDetailClient() {
           : "Activity logged."
       );
     } catch (err) {
-      setActivityError(err.response?.data?.detail || "Failed to log activity.");
+      const apiFollowUpError = err.response?.data?.next_follow_up_at;
+      setActivityError(
+        (Array.isArray(apiFollowUpError) ? apiFollowUpError[0] : apiFollowUpError) ||
+          err.response?.data?.detail ||
+          "Failed to log activity."
+      );
     } finally {
       setActivitySubmitting(false);
     }
@@ -576,27 +570,38 @@ export default function StudentDetailClient() {
       return;
     }
     const newAmount = Number(paymentForm.amount);
-    if (offeredAmount != null && totalPaid + newAmount / 10 > offeredAmount) {
+    const storedNewAmount = toStoredAmount(newAmount);
+    if (offeredAmount != null && storedNewAmount != null && totalPaid + storedNewAmount > offeredAmount) {
       setPaymentError(
-        `Total payments would exceed offered amount. Offered: ₹ ${toFullAmount(offeredAmount).toLocaleString()}, already paid: ₹ ${toFullAmount(totalPaid).toLocaleString()}, remaining: ₹ ${toFullAmount(pendingAmount).toLocaleString()}.`
+        `Total payments would exceed offered amount. Offered: ₹ ${offeredAmount.toLocaleString()}, already paid: ₹ ${totalPaid.toLocaleString()}, remaining: ₹ ${pendingAmount.toLocaleString()}.`
       );
       return;
+    }
+    const dateStr = paymentForm.payment_date;
+    if (!dateStr) {
+      setPaymentError("Payment date is required.");
+      return;
+    }
+    const followUpNeeded = isEnteredPaymentFollowUpRequired(paymentForm.amount, pendingAmount);
+    if (followUpNeeded) {
+      const followUpError = validateRequiredPaymentFollowUp(
+        paymentForm.next_payment_follow_up_at,
+        dateStr
+      );
+      if (followUpError) {
+        setPaymentError(followUpError);
+        return;
+      }
     }
     setPaymentSubmitting(true);
     setPaymentError(null);
     try {
       const formData = new FormData();
       formData.append("amount", Number(paymentForm.amount));
-      const dateStr = paymentForm.payment_date || new Date().toISOString().slice(0, 10);
-      formData.append("payment_date", `${dateStr}T00:00:00`);
-      const followUpStr = (paymentForm.next_payment_follow_up_at || "").trim();
-      const followUpApi = followUpStr ? toApiDateTime(followUpStr) : null;
-      if (followUpApi) {
+      formData.append("payment_date", toApiDateTime(dateStr));
+      if (followUpNeeded) {
+        const followUpApi = toApiDateTime((paymentForm.next_payment_follow_up_at || "").trim());
         formData.append("next_payment_follow_up_at", followUpApi);
-      } else if (followUpStr) {
-        setPaymentError("Enter a valid follow-up date and time.");
-        setPaymentSubmitting(false);
-        return;
       }
       formData.append("payment_mode", paymentForm.payment_mode || "upi");
       if (paymentForm.receiver) formData.append("receiver", paymentForm.receiver);
@@ -613,7 +618,7 @@ export default function StudentDetailClient() {
       await axios.post(`/students/${id}/payments/`, formData);
       setPaymentForm({
         amount: "",
-        payment_date: new Date().toISOString().slice(0, 10),
+        payment_date: paymentForm.payment_date,
         next_payment_follow_up_at: "",
         payment_mode: "upi",
         receiver: "",
@@ -628,7 +633,11 @@ export default function StudentDetailClient() {
       void Promise.all([fetchPayments(), fetchStudent()]);
     } catch (err) {
       const data = err.response?.data;
-      const msg = data?.detail || (typeof data === "object" ? JSON.stringify(data) : err.message) || "Failed to add payment.";
+      const msg =
+        data?.detail ||
+        data?.next_payment_follow_up_at?.[0] ||
+        (typeof data === "object" ? JSON.stringify(data) : err.message) ||
+        "Failed to add payment.";
       setPaymentError(msg);
     } finally {
       setPaymentSubmitting(false);
@@ -730,7 +739,17 @@ export default function StudentDetailClient() {
     );
   }
 
-  const displayStatusBadge = getDisplayStatusBadgeClass(student.display_status);
+  const displayStatuses =
+    Array.isArray(student.display_statuses) && student.display_statuses.length
+      ? student.display_statuses
+      : [student.display_status].filter(Boolean);
+  const displayStatusLabels = {
+    paid: "Paid",
+    verification_pending: "Verification Pending",
+    due: "Due",
+    draft: "Draft",
+    rejected: "Rejected",
+  };
 
   return (
     <div className="flex w-full max-w-full flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
@@ -751,12 +770,28 @@ export default function StudentDetailClient() {
               </CardDescription>
             </div>
             <div className="flex flex-col items-start gap-2 sm:items-end">
-              <span className={cn("rounded-full px-3 py-1 text-sm font-medium", displayStatusBadge)}>
-                {student.display_status_label ?? "—"}
-                {student.is_moved_to_batch && (
-                  <span className="ml-1.5 opacity-90">· Moved to batch</span>
+              <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                {displayStatuses.length ? (
+                  displayStatuses.map((statusKey) => (
+                    <span
+                      key={statusKey}
+                      className={cn(
+                        "rounded-full px-3 py-1 text-sm font-medium",
+                        getDisplayStatusBadgeClass(statusKey)
+                      )}
+                    >
+                      {displayStatusLabels[statusKey] || student.display_status_label || "—"}
+                    </span>
+                  ))
+                ) : (
+                  <span className="rounded-full bg-muted px-3 py-1 text-sm font-medium">—</span>
                 )}
-              </span>
+                {student.is_moved_to_batch && (
+                  <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-medium text-blue-800">
+                    Moved to batch
+                  </span>
+                )}
+              </div>
               {canEditDetails && !detailsEditing && (
                 <Button
                   type="button"
@@ -812,7 +847,7 @@ export default function StudentDetailClient() {
           )}
           {!detailsEditing && student.payment_offered != null && (
             <p className="text-sm text-muted-foreground">
-              Offered amount: ₹ {Number(student.payment_offered).toLocaleString()}
+              Offered amount: ₹ {offeredAmount.toLocaleString()}
               {student.payment_offered_type ? (
                 <> · Type: {paymentOfferedTypeLabel(student.payment_offered_type)}</>
               ) : null}
@@ -841,6 +876,7 @@ export default function StudentDetailClient() {
                   <Input
                     type="datetime-local"
                     className="h-9 w-auto min-w-[220px] text-sm"
+                    min={activityFollowUpMinDateTime(serverDate)}
                     value={headerFollowUpValue}
                     onChange={(e) => {
                       setHeaderFollowUpValue(e.target.value);
@@ -998,15 +1034,15 @@ export default function StudentDetailClient() {
         </CardHeader>
         <CardContent className="space-y-4">
           {offeredAmount != null && (
-            <div className="flex flex-wrap gap-4 rounded-md bg-muted/50 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md bg-muted/50 px-4 py-3 text-sm">
               <span><strong>Offered:</strong> ₹ {offeredAmount.toLocaleString()}</span>
               <span><strong>Paid so far:</strong> ₹ {totalPaid.toLocaleString()}</span>
               <span><strong>Pending:</strong> ₹ {pendingAmount.toLocaleString()}</span>
               {primaryFollowUpPayment && (
-                <span className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                   <strong>Next payment follow-up:</strong>
                   {student.next_payment_follow_up_at ? (
-                    <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="inline text-sm" />
+                    <FollowUpTimer followUpAt={student.next_payment_follow_up_at} className="text-sm" />
                   ) : (
                     <span className="text-muted-foreground">Not set</span>
                   )}
@@ -1033,12 +1069,19 @@ export default function StudentDetailClient() {
                   max={maxPaymentInput ?? undefined}
                   value={paymentForm.amount}
                   onChange={(e) => {
-                    setPaymentForm((p) => ({ ...p, amount: e.target.value }));
+                    const amount = e.target.value;
+                    setPaymentForm((p) => ({
+                      ...p,
+                      amount,
+                      next_payment_follow_up_at: isEnteredPaymentFollowUpRequired(amount, pendingAmount)
+                        ? p.next_payment_follow_up_at
+                        : "",
+                    }));
                     setPaymentError(null);
                   }}
                   placeholder={maxPaymentInput != null ? `Max ₹ ${maxPaymentInput.toLocaleString()}` : undefined}
                 />
-                {offeredAmount != null && paymentForm.amount && Number(paymentForm.amount) / 10 > pendingAmount && (
+                {offeredAmount != null && paymentForm.amount && enteredAmountExceedsStored(paymentForm.amount, pendingAmount) && (
                   <p className="mt-1 text-sm text-destructive">
                     Amount exceeds remaining. Max: ₹ {maxPaymentInput.toLocaleString()}.
                   </p>
@@ -1052,17 +1095,17 @@ export default function StudentDetailClient() {
                   onChange={(e) => setPaymentForm((p) => ({ ...p, payment_date: e.target.value }))}
                 />
               </div>
-              <div>
-                <Label>Next payment follow-up at (optional)</Label>
-                <Input
-                  type="datetime-local"
-                  min={paymentForm.payment_date ? `${paymentForm.payment_date}T00:00` : undefined}
+              {followUpRequired && (
+                <PaymentFollowUpField
+                  id="student-payment-next-follow-up"
+                  requiredMark="*"
+                  paymentDate={paymentForm.payment_date}
                   value={paymentForm.next_payment_follow_up_at}
                   onChange={(e) =>
                     setPaymentForm((p) => ({ ...p, next_payment_follow_up_at: e.target.value }))
                   }
                 />
-              </div>
+              )}
               <div>
                 <Label>Mode</Label>
                 <select
@@ -1301,7 +1344,17 @@ export default function StudentDetailClient() {
                   <Label className="text-xs text-muted-foreground">Payment follow-up outcome</Label>
                   <select
                     value={activityForm.outcome}
-                    onChange={(e) => setActivityForm((p) => ({ ...p, outcome: e.target.value }))}
+                    onChange={(e) => {
+                      const outcome = e.target.value;
+                      setActivityForm((p) => ({
+                        ...p,
+                        outcome,
+                        next_follow_up_at: studentActivityRequiresFollowUp(outcome)
+                          ? p.next_follow_up_at
+                          : "",
+                      }));
+                      setActivityError(null);
+                    }}
                     className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
                   >
                     <option value="" disabled>Select outcome</option>
@@ -1310,24 +1363,28 @@ export default function StudentDetailClient() {
                     ))}
                   </select>
                 </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground">Next payment follow-up (optional)</Label>
-                  <Input
-                    type="datetime-local"
+                {studentActivityRequiresFollowUp(activityForm.outcome) && (
+                  <PaymentFollowUpField
+                    id="student-activity-next-follow-up"
+                    label="Next payment follow-up"
+                    requiredMark={<span className="text-destructive">*</span>}
+                    min={activityFollowUpMinDateTime(serverDate)}
+                    max={activityFollowUpMaxDateTime(serverDate)}
                     value={activityForm.next_follow_up_at}
                     onChange={(e) => setActivityForm((p) => ({ ...p, next_follow_up_at: e.target.value }))}
-                    className="h-9 text-sm"
+                    className="grid gap-1"
+                    labelClassName="text-xs text-muted-foreground"
                   />
-                </div>
+                )}
               </div>
               <div className="grid gap-2">
                 <Label>Notes</Label>
                 <textarea
                   value={activityForm.notes}
                   onChange={(e) => setActivityForm((p) => ({ ...p, notes: e.target.value }))}
-                  placeholder="Optional notes (max 200 chars)"
+                  placeholder={`Optional notes (max ${STUDENT_ACTIVITY_NOTES_MAX_LENGTH} chars)`}
                   rows={2}
-                  maxLength={200}
+                  maxLength={STUDENT_ACTIVITY_NOTES_MAX_LENGTH}
                   className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                 />
               </div>
@@ -1490,6 +1547,7 @@ export default function StudentDetailClient() {
                           <Input
                             type="datetime-local"
                             className="h-9 max-w-xs text-sm"
+                            min={activityFollowUpMinDateTime(serverDate)}
                             value={followUpEditValue}
                             onChange={(e) => {
                               setFollowUpEditValue(e.target.value);
