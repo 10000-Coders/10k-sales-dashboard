@@ -221,6 +221,8 @@ const STUDENT_EXCEL_HEADERS = [
   "Lead activities",
   "Student activities",
   "Status",
+  "Offered",
+  "Paid",
   "Pending",
   "Source",
   "Lead date",
@@ -444,6 +446,8 @@ function StudentsPageInner() {
         Status: getStudentDisplayStatuses(student)
           .map((statusKey) => getStatusLabel(statusKey))
           .join(", "),
+        Offered: student.payment_offered ?? "",
+        Paid: student.total_paid ?? "",
         Pending: student.amount_due ?? "",
         Source: getInquirySourceLabel(student.lead_source) || student.lead_source || "",
         "Lead date": formatExportDateTime(student.lead_created_at),
@@ -493,6 +497,12 @@ function StudentsPageInner() {
   );
   const selectedSalesBatchOption =
     salesBatchOptions.find((o) => o.value === filterSalesBatch) || salesBatchOptions[0];
+  const selectedStatusOption =
+    STUDENT_DISPLAY_STATUS_FILTER_OPTIONS.find((o) => o.value === filterStatus) ||
+    STUDENT_DISPLAY_STATUS_FILTER_OPTIONS[0];
+  const selectedFollowUpOption =
+    STUDENT_FOLLOW_UP_FILTER_OPTIONS.find((o) => o.value === filterFollowUp) ||
+    STUDENT_FOLLOW_UP_FILTER_OPTIONS[0];
 
   const filterSelectStyles = {
     control: (base, state) => ({
@@ -593,26 +603,26 @@ function StudentsPageInner() {
                 />
               </div>
             )}
-            <select
-              value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
-              className={cn(FILTER_SELECT_CLASS, "min-w-[150px] h-9")}
-              aria-label="Filter by status"
-            >
-              {STUDENT_DISPLAY_STATUS_FILTER_OPTIONS.map((o) => (
-                <option key={o.value || "all-status"} value={o.value}>{o.label}</option>
-              ))}
-            </select>
-            <select
-              value={filterFollowUp}
-              onChange={(e) => setFilterFollowUp(e.target.value)}
-              className={cn(FILTER_SELECT_CLASS, "min-w-[160px] h-9")}
-              aria-label="Filter by next follow-up"
-            >
-              {STUDENT_FOLLOW_UP_FILTER_OPTIONS.map((o) => (
-                <option key={o.value || "all-follow-up"} value={o.value}>{o.label}</option>
-              ))}
-            </select>
+            <div className="min-w-[170px]">
+              <Select
+                options={STUDENT_DISPLAY_STATUS_FILTER_OPTIONS}
+                value={selectedStatusOption}
+                onChange={(option) => setFilterStatus(option?.value || "")}
+                isSearchable={false}
+                styles={filterSelectStyles}
+                aria-label="Filter by status"
+              />
+            </div>
+            <div className="min-w-[170px]">
+              <Select
+                options={STUDENT_FOLLOW_UP_FILTER_OPTIONS}
+                value={selectedFollowUpOption}
+                onChange={(option) => setFilterFollowUp(option?.value || "")}
+                isSearchable={false}
+                styles={filterSelectStyles}
+                aria-label="Filter by next follow-up"
+              />
+            </div>
             <StudentSourceMultiSelect
               id="filter-student-source"
               label="Filter by lead source"
@@ -679,6 +689,8 @@ function StudentsPageInner() {
                     <TableHead className="min-w-[130px]">Next payment follow-up</TableHead>
                     <TableHead className="min-w-[120px]">Activities</TableHead>
                     <TableHead className="min-w-[110px]">Status</TableHead>
+                    <TableHead className="min-w-[110px]">Offered</TableHead>
+                    <TableHead className="min-w-[110px]">Paid</TableHead>
                     <TableHead className="min-w-[110px]">Pending</TableHead>
                     <TableHead className="min-w-[120px]">Source</TableHead>
                     <TableHead className="min-w-[110px]">Lead date</TableHead>
@@ -745,6 +757,12 @@ function StudentsPageInner() {
                             </span>
                           )}
                         </div>
+                      </TableCell>
+                      <TableCell className="text-sm font-medium whitespace-nowrap">
+                        {formatPendingAmount(s.payment_offered)}
+                      </TableCell>
+                      <TableCell className="text-sm font-medium whitespace-nowrap">
+                        {formatPendingAmount(s.total_paid ?? 0)}
                       </TableCell>
                       <TableCell className="text-sm font-medium whitespace-nowrap">
                         {formatPendingAmount(s.amount_due)}
